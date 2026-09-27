@@ -17,7 +17,7 @@ ACTIONS = {"s": "serve", "r": "reception", "t": "set", "a": "attack", "b": "bloc
 KEYS = {ord(k): (v, "A") for k, v in ACTIONS.items()} | {ord(k.upper()): (v, "B") for k, v in ACTIONS.items()}
 KEYS |= {ord("n"): ("no-touch", None), ord("z"): ("point", "A"), ord("x"): ("point", "B")}
 HELP = ("s serve r reception t set a attack b block d dig f free-ball (Shift = far team)   "
-        "n not a touch   z/x point to near/far team   space pause   backspace undo   q quit")
+        "n not a touch   z/x point to near/far team   k skip to next rally   space pause   backspace undo   q quit")
 
 
 def _clip(cap, center: int, half: int) -> list[tuple[int, np.ndarray]]:
@@ -81,10 +81,20 @@ def label_touches(video: str | Path, contacts: pd.DataFrame, players: pd.DataFra
                     rows.pop()
                     i = max(0, i - 2)
                     label = "__undo__"
+                elif key == ord("k") and "window" in todo:  # dead time: skip the rest of this stretch
+                    label, team = "__skip__", None
                 elif key in KEYS:
                     label, team = KEYS[key]
                 if not paused:
                     k += 1
+            if label == "__skip__":
+                same = todo.index[(todo.index >= i) & (todo.window == c.window)]
+                for j in same:
+                    rows.append({"frame": int(todo.loc[j, "frame"]), "time_s": round(todo.loc[j, "frame"] / fps, 2),
+                                 "label": "skipped", "team": None, "player_id": None})
+                pd.DataFrame(rows).to_csv(out_csv, index=False)
+                i = int(same.max()) + 1
+                continue
             if label != "__undo__":
                 rows.append({"frame": int(c.frame), "time_s": round(c.frame / fps, 2), "label": label, "team": team,
                              "player_id": c.get("player_id")})

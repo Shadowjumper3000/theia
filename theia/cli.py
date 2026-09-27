@@ -21,6 +21,8 @@ import argparse
 import contextlib
 import json
 import sys
+
+import numpy as np
 from pathlib import Path
 
 import cv2
@@ -267,6 +269,32 @@ def stage_candidates(args, set_id: str):
     ball = build_ball_track(pd.read_csv(balls_csv), start, end, H, fps, s)
     contacts = detect_contacts(ball, start, fps, H, pd.DataFrame(), court, s)
     out = pd.DataFrame([vars(c) for c in contacts])
+    # keep only candidates inside likely rallies (whistle + fast ball flight): warm-up, timeouts
+    # and balls knocked back to the server are not worth labelling
+    from .audio import whistles_for_video
+    from .events import whistle_windows
+
+    try:
+        wh = whistles_for_video(video, start / fps, end / fps, s, cache=sp.work / "whistles.csv")
+        wins = whistle_windows(ball, start, fps, H, [int(round(a * fps)) for a, _ in wh], s)
+    except Exception as e:
+        print(f"[{set_id}] whistle filter skipped: {e}")
+        wins = []
+    if wins and len(out):
+        inside = np.zeros(len(out), dtype=bool)
+        group = np.full(len(out), -1)
+        for k, (a, b) in enumerate(wins):
+            m = out.frame.between(a, b).to_numpy()
+            inside |= m
+            group[m] = k
+        out = out.assign(window=group)  # the labelling tool can skip a whole dead stretch at once
+        # ... and near real play: a fast (serve / attack speed) flight within a second
+        speed = np.nan_to_num(np.hypot(*np.diff(ball, axis=0).T) / H)
+        fast = np.convolve(speed >= s.ball_fast_frac, np.ones(int(2 * fps) + 1), mode="same") > 0
+        inside &= fast[np.clip(out.frame.to_numpy() - start, 0, len(fast) - 1)]
+        out = out.assign(in_rally=inside)
+        print(f"[{set_id}] {int(inside.sum())} of {len(out)} candidates fall inside {len(wins)} likely rallies")
+        out = out[inside]
     out.to_csv(sp.work / "candidates.csv", index=False)
     meta = sp.work / "meta.json"
     if not meta.exists():
