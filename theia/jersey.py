@@ -46,6 +46,9 @@ class ParseqReader:
     def __init__(self):
         import torch
 
+        from .paths import models_root
+
+        torch.hub.set_dir(str(models_root() / "torch"))
         self.torch = torch
         self.model = torch.hub.load("baudm/parseq", "parseq", pretrained=True, trust_repo=True).eval()
         tok = self.model.tokenizer
@@ -68,7 +71,10 @@ class EasyOcrReader:
     def __init__(self):
         import easyocr
 
-        self.reader = easyocr.Reader(["en"], gpu=False, verbose=False)
+        from .paths import models_root
+
+        self.reader = easyocr.Reader(["en"], gpu=False, verbose=False,
+                                     model_storage_directory=str(models_root() / "easyocr"))
 
     def recognise(self, img: np.ndarray) -> tuple[str, float]:
         res = self.reader.recognize(img, allowlist="0123456789", detail=1)

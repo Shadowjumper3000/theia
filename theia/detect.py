@@ -30,16 +30,20 @@ def load_model(weights: str, device: str, frame_hw: tuple[int, int], imgsz: int,
     """
     from ultralytics import YOLO
 
+    from .paths import model_path, models_root
+
+    weights = model_path(weights)  # bare names are downloaded into / loaded from models/
     if not device.startswith("intel"):
         return YOLO(weights), imgsz
     h, w = frame_hw
     scale = imgsz / max(h, w)
     shape = [int(np.ceil(h * scale / 32) * 32), int(np.ceil(w * scale / 32) * 32)]
     # the "_openvino_model" suffix is how Ultralytics recognises the format
-    ov_dir = Path(weights).with_suffix("").parent / f"{Path(weights).stem}_{shape[0]}x{shape[1]}_openvino_model"
+    ov_dir = models_root() / "openvino" / f"{Path(weights).stem}_{shape[0]}x{shape[1]}_openvino_model"
     if not ov_dir.exists():
         print(f"exporting {weights} to OpenVINO at {shape[0]}x{shape[1]} (one-time)...")
         exported = YOLO(weights).export(format="openvino", imgsz=shape, dynamic=False, verbose=False)
+        ov_dir.parent.mkdir(parents=True, exist_ok=True)
         Path(exported).rename(ov_dir)
     return YOLO(str(ov_dir), task=task), shape
 

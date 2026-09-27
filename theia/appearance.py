@@ -35,6 +35,9 @@ class AppearanceEncoder:
         import torch
         from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
 
+        from .paths import models_root
+
+        torch.hub.set_dir(str(models_root() / "torch"))  # pretrained weights go to models/, not ~/.cache
         self.torch = torch
         net = mobilenet_v3_small(weights=MobileNet_V3_Small_Weights.DEFAULT)
         self.net = torch.nn.Sequential(net.features, torch.nn.AdaptiveAvgPool2d(1), torch.nn.Flatten()).eval()

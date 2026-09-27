@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from .ball import build_ball_track
+from .paths import SetPaths
 from .court import Court
 from .events import Contact, Rally, build_rallies, detect_contacts
 from .identity import Appearance, load_roster
@@ -34,16 +35,17 @@ class Analysis:
     stats: pd.DataFrame
 
 
-def analyze(out_dir: str | Path, court: Court, s: Settings) -> Analysis:
-    out_dir = Path(out_dir)
-    meta = json.loads((out_dir / "meta.json").read_text())
+def analyze(sp: SetPaths, court: Court, s: Settings) -> Analysis:
+    """Reads the set's cache/ (and its hand-made roster.json); writes nothing (see save)."""
+    cache = sp.cache
+    meta = json.loads((cache / "meta.json").read_text())
     fps, start, end, H = meta["fps"], meta["start"], meta["end"], meta["height"]
-    dets = pd.read_csv(out_dir / "detections.csv")
-    balls = pd.read_csv(out_dir / "balls.csv")
-    ocr = pd.read_csv(out_dir / "ocr.csv")
+    dets = pd.read_csv(cache / "detections.csv")
+    balls = pd.read_csv(cache / "balls.csv")
+    ocr = pd.read_csv(cache / "ocr.csv")
 
-    players, tracklets = build_players(dets, ocr, court, fps, s, Appearance.load(out_dir / "appearance.npz"),
-                                       load_roster(out_dir / "roster.json"))
+    players, tracklets = build_players(dets, ocr, court, fps, s, Appearance.load(cache / "appearance.npz"),
+                                       load_roster(sp.roster))
     positions = smooth_tracks(players, court, fps, s) if not players.empty else pd.DataFrame(
         columns=["frame", "player_id", "sx", "sy", "vx", "vy", "airborne", "interpolated"])
     if not players.empty:  # touch locations and team side use the smoothed positions
@@ -54,8 +56,8 @@ def analyze(out_dir: str | Path, court: Court, s: Settings) -> Analysis:
         positions = positions.join(info, on="player_id")
 
     ball = build_ball_track(balls, start, end, H, fps, s)
-    contacts = detect_contacts(ball, start, fps, H, players, court, s, load_pose(out_dir / "pose.csv"))
-    whistles = _whistles(meta, out_dir, s)
+    contacts = detect_contacts(ball, start, fps, H, players, court, s, load_pose(cache / "pose.csv"))
+    whistles = _whistles(meta, cache, s)
     rallies = build_rallies(contacts, ball, start, fps, court, s, whistles)
     ball_xyz = _ball_3d(ball, start, rallies, court, fps, s)
     return Analysis(meta, court, players, positions, tracklets, ball, ball_xyz, whistles, contacts, rallies,

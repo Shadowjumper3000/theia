@@ -1,22 +1,41 @@
 """theia: volleyball video -> player/ball tracking, bird's-eye map, box score.
 
-  theia calibrate game.mp4 -o court.json       # click court corners once per camera position
-  theia run game.mp4 --court court.json -o out # detect + analyze + render
-  theia analyze out --court court.json         # re-run the cheap stages after tuning settings
-  theia roster out --court court.json          # name the player slots by hand (roster.png / roster.json)
-  theia merge out_set1 out_set2 -o match       # one stat sheet over several segments
+Work is organised per game, split into sets (any independently processable piece:
+a set, a half, one camera position). Data lives in data/games/<game>/, models in models/.
+
+  theia game new 2026-09-27_club --video ~/Downloads/GX013416.MP4 --team-a Us --team-b Them
+  theia calibrate 2026-09-27_club --name court1 --frame 5:00     # once per camera position
+  theia set add 2026-09-27_club set1 --court court1 --end 8:27
+  theia set add 2026-09-27_club set2 --court court2 --start 8:55
+  theia run 2026-09-27_club --device intel:cpu                   # all sets (--jobs N in parallel)
+  theia roster 2026-09-27_club set1                              # name player slots by hand
+  theia analyze 2026-09-27_club set1                             # re-run the cheap stages
+  theia merge 2026-09-27_club                                    # one stat sheet for the match
 
 Times accept frames (1500), m:ss (8:27) or h:mm:ss.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
+import sys
 from pathlib import Path
 
 import cv2
 
 from .court import Court, calibrate_interactive
+from .paths import Game
 from .settings import Settings
+
+
+# ---------------------------------------------------------------- helpers
+
+def _fps(video: str) -> float:
+    cap = cv2.VideoCapture(video)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    cap.release()
+    return fps
 
 
 def _to_frame(value: str | None, video: str) -> int | None:
@@ -28,10 +47,7 @@ def _to_frame(value: str | None, video: str) -> int | None:
     secs = 0.0
     for part in value.split(":"):
         secs = secs * 60 + float(part)
-    cap = cv2.VideoCapture(video)
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    cap.release()
-    return int(round(secs * fps))
+    return int(round(secs * _fps(video)))
 
 
 def _frame(video: str, idx: int):
@@ -44,67 +60,164 @@ def _frame(video: str, idx: int):
     return frame
 
 
+def _settings(game: Game, override: str | None) -> Settings:
+    """Defaults <- game.json "settings" <- --settings file."""
+    cfg = dict(game.load().get("settings", {}))
+    if override:
+        cfg.update(json.loads(Path(override).read_text()))
+    return Settings(**cfg)
+
+
+def _set_context(args, set_id: str):
+    game = Game.open(args.game)
+    sp = game.set(set_id)
+    if not sp.config.exists():
+        raise SystemExit(f"no set {set_id!r} in {game.id}; add it with `theia set add`")
+    cfg = sp.load()
+    return game, sp, cfg, Court.load(game.calib(cfg["court"])), _settings(game, args.settings)
+
+
+def _sets(args) -> list[str]:
+    game = Game.open(args.game)
+    wanted = getattr(args, "sets", None) or game.sets()
+    if not wanted:
+        raise SystemExit(f"{game.id} has no sets yet; add one with `theia set add`")
+    return wanted
+
+
+# ---------------------------------------------------------------- game / calibration / sets
+
+def cmd_game_new(args):
+    g = Game.create(args.game, args.video, args.team_a, args.team_b)
+    print(f"created {g.root}")
+
+
+def cmd_game_show(args):
+    g = Game.open(args.game)
+    cfg = g.load()
+    print(f"{g.id}: {cfg['video']}\nteams: A = {cfg['teams']['A']}, B = {cfg['teams']['B']}")
+    for sid, sc in cfg.get("sets", {}).items():
+        root = g.set(sid).root
+        stages = (("detect", "cache/meta.json"), ("pose", "cache/pose.csv"),
+                  ("analyze", "analysis/stats.csv"), ("render", "renders/birdseye.mp4"))
+        done = [name for name, f in stages if (root / f).exists()]
+        print(f"  {sid}: court {sc['court']}, frames {sc['start']}-{sc['end'] or 'end'}  done: {', '.join(done) or '-'}")
+
+
 def cmd_calibrate(args):
-    frame = _frame(args.video, _to_frame(args.frame, args.video))
+    g = Game.open(args.game)
+    video = g.video
+    frame = _frame(video, _to_frame(args.frame, video))
     court = calibrate_interactive(frame)
-    court.save(args.output)
-    preview = Path(args.output).with_suffix(".png")
-    cv2.imwrite(str(preview), court.draw_overlay(frame))
-    print(f"saved {args.output} (mean error {court.reprojection_error():.2f} m); check the overlay in {preview}")
+    path = g.calib(args.name)
+    court.save(path)
+    cv2.imwrite(str(path.with_suffix(".png")), court.draw_overlay(frame))
+    print(f"saved {path} (mean error {court.reprojection_error():.2f} m); check the overlay in {path.with_suffix('.png')}")
 
 
-def cmd_detect(args):
+def cmd_set_add(args):
+    g = Game.open(args.game)
+    sp = g.add_set(args.set, args.court, _to_frame(args.start, g.video) or 0, _to_frame(args.end, g.video))
+    print(f"added {sp.root}")
+
+
+# ---------------------------------------------------------------- stages (per set)
+
+def stage_detect(args, set_id: str):
     from .detect import detect_video
 
-    s = Settings.load(args.settings)
-    court = Court.load(args.court) if getattr(args, "court", None) else None
-    detect_video(args.video, args.out, s, start=_to_frame(args.start, args.video), end=_to_frame(args.end, args.video),
-                 ocr=not args.no_ocr, ball_weights=args.ball_weights, device=args.device, court=court)
+    game, sp, cfg, court, s = _set_context(args, set_id)
+    detect_video(game.video, sp.cache, s, start=cfg["start"], end=cfg["end"], ocr=not args.no_ocr,
+                 ball_weights=args.ball_weights, device=args.device, court=court)
 
 
-def cmd_analyze(args):
+def stage_analyze(args, set_id: str, quiet: bool = False):
     from .analyze import analyze, save, summary
 
-    a = analyze(args.out, Court.load(args.court), Settings.load(args.settings))
-    save(a, args.out)
-    print(summary(a))
-    print(a.stats.to_string(index=False))
+    game, sp, cfg, court, s = _set_context(args, set_id)
+    a = analyze(sp, court, s)
+    save(a, sp.analysis)
+    if not quiet:
+        print(f"[{set_id}]\n{summary(a)}")
+        print(a.stats.to_string(index=False))
     return a
 
 
-def cmd_render(args, a=None):
-    from .analyze import analyze
-    from .render import render
-
-    if a is None:
-        a = analyze(args.out, Court.load(args.court), Settings.load(args.settings))
-    path = render(a.meta["video"], a, Path(args.out) / "birdseye.mp4", side_by_side=not args.map_only)
-    print(f"wrote {path}")
-
-
-def cmd_pose(args):
-    """Pose around the contacts found by an analysis pass, then re-analyse with it."""
+def stage_pose(args, set_id: str):
     import pandas as pd
 
-    from .analyze import analyze
     from .pose import contact_frames, run_pose
 
-    s = Settings.load(args.settings)
-    court = Court.load(args.court)
-    a = analyze(args.out, court, s)
-    contacts = pd.read_csv(Path(args.out) / "contacts.csv") if (Path(args.out) / "contacts.csv").exists() else \
-        pd.DataFrame([vars(c) for c in a.contacts])
-    frames = contact_frames(contacts, a.meta["fps"], s)
-    run_pose(a.meta["video"], args.out, frames, pd.read_csv(Path(args.out) / "detections.csv"), s, args.device)
+    game, sp, cfg, court, s = _set_context(args, set_id)
+    contacts_csv = sp.analysis / "contacts.csv"
+    if not contacts_csv.exists():
+        stage_analyze(args, set_id, quiet=True)
+    fps = json.loads((sp.cache / "meta.json").read_text())["fps"]
+    frames = contact_frames(pd.read_csv(contacts_csv), fps, s)
+    run_pose(game.video, sp.cache, frames, pd.read_csv(sp.cache / "detections.csv"), s, args.device)
+
+
+def stage_render(args, set_id: str, a=None):
+    from .render import render
+
+    game, sp, *_ = _set_context(args, set_id)
+    if a is None:
+        a = stage_analyze(args, set_id, quiet=True)
+    path = render(game.video, a, sp.renders / "birdseye.mp4", side_by_side=not args.map_only)
+    print(f"[{set_id}] wrote {path}")
+
+
+def run_set(args, set_id: str):
+    """detect -> analyze -> pose -> analyze -> render, for one set."""
+    stage_detect(args, set_id)
+    stage_analyze(args, set_id, quiet=True)  # first pass: finds the contacts pose should look at
+    if not args.no_pose:
+        stage_pose(args, set_id)
+    a = stage_analyze(args, set_id)
+    stage_render(args, set_id, a)
+
+
+def _run_logged(args, set_id: str) -> str:
+    """Worker entry point: one set, output into the set's run.log (parallel runs would interleave)."""
+    sp = Game.open(args.game).set(set_id)
+    with open(sp.log, "w", buffering=1) as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+        run_set(args, set_id)
+    return set_id
+
+
+def cmd_run(args):
+    sets = _sets(args)
+    if args.jobs <= 1 or len(sets) == 1:
+        for sid in sets:
+            run_set(args, sid)
+        return
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    print(f"running {len(sets)} sets on {args.jobs} workers; progress in each set's run.log")
+    with ProcessPoolExecutor(args.jobs) as pool:
+        futs = {pool.submit(_run_logged, args, sid): sid for sid in sets}
+        for fut in as_completed(futs):
+            try:
+                print(f"[{fut.result()}] done")
+            except Exception as e:
+                print(f"[{futs[fut]}] FAILED: {e}", file=sys.stderr)
+
+
+def per_set(stage):
+    def cmd(args):
+        for sid in _sets(args):
+            stage(args, sid)
+    return cmd
 
 
 def cmd_roster(args):
-    from .analyze import analyze
     from .roster import make_roster
 
-    a = analyze(args.out, Court.load(args.court), Settings.load(args.settings))
-    sheet, js = make_roster(a.meta["video"], a, args.out)
-    print(f"open {sheet}, write each slot's jersey number (or a name) into {js}, then re-run analyze")
+    game = Game.open(args.game)
+    for sid in _sets(args):
+        a = stage_analyze(args, sid, quiet=True)
+        sheet, js = make_roster(game.video, a, game.set(sid).root)
+        print(f"[{sid}] open {sheet}, write each slot's jersey number (or a name) into {js}, then `theia analyze`")
 
 
 def cmd_merge(args):
@@ -112,106 +225,88 @@ def cmd_merge(args):
 
     from .stats import merge_stats
 
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    stats = merge_stats([pd.read_csv(Path(d) / "stats.csv") for d in args.dirs])
-    rallies = []
-    for i, d in enumerate(args.dirs, 1):
-        r = pd.read_csv(Path(d) / "rallies.csv")
-        r.insert(0, "segment", i)
-        rallies.append(r)
-    rallies = pd.concat(rallies, ignore_index=True)
+    game = Game.open(args.game)
+    cfg = game.load()
+    sets = [sid for sid in game.sets() if (game.set(sid).root / "analysis" / "stats.csv").exists()]
+    if not sets:
+        raise SystemExit("no analysed sets to merge")
+    stats = merge_stats([pd.read_csv(game.set(sid).analysis / "stats.csv") for sid in sets])
+    stats["team_name"] = stats.team.map(cfg["teams"])
+    rallies = pd.concat([pd.read_csv(game.set(sid).analysis / "rallies.csv").assign(set=sid) for sid in sets],
+                        ignore_index=True)
+    out = game.match
     stats.to_csv(out / "stats.csv", index=False)
     rallies.to_csv(out / "rallies.csv", index=False)
     with pd.ExcelWriter(out / "stats.xlsx") as xl:
         stats.to_excel(xl, sheet_name="players", index=False)
         rallies.to_excel(xl, sheet_name="rallies", index=False)
+    print(f"merged {', '.join(sets)} -> {out}")
     print(stats.to_string(index=False))
 
 
-def cmd_run(args):
-    cmd_detect(args)
-    cmd_analyze(args)  # first pass: finds the contacts pose should look at
-    if not args.no_pose:
-        cmd_pose(args)
-    a = cmd_analyze(args)
-    cmd_render(args, a)
-
+# ---------------------------------------------------------------- argument parsing
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="theia", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    c = sub.add_parser("calibrate", help="click court keypoints to build the image->court mapping")
-    c.add_argument("video")
-    c.add_argument("-o", "--output", default="court.json")
+    g = sub.add_parser("game", help="create / inspect a game").add_subparsers(dest="game_cmd", required=True)
+    gn = g.add_parser("new", help="register a game and its video")
+    gn.add_argument("game")
+    gn.add_argument("--video", required=True)
+    gn.add_argument("--team-a", default="A", help="name of the team calibrated as side A")
+    gn.add_argument("--team-b", default="B")
+    gn.set_defaults(fn=cmd_game_new)
+    gs = g.add_parser("show", help="sets and which stages are done")
+    gs.add_argument("game")
+    gs.set_defaults(fn=cmd_game_show)
+
+    c = sub.add_parser("calibrate", help="click court keypoints for one camera position")
+    c.add_argument("game")
+    c.add_argument("--name", default="court1", help="calibration name, e.g. court1")
     c.add_argument("--frame", default="0", help="frame or time (8:30) to calibrate on")
     c.set_defaults(fn=cmd_calibrate)
 
-    def common(sp, video=True):
-        if video:
-            sp.add_argument("video")
-        sp.add_argument("-o", "--out", default="out", help="output/cache directory")
+    st = sub.add_parser("set", help="define sets").add_subparsers(dest="set_cmd", required=True)
+    sa = st.add_parser("add", help="add a set: a time range filmed from one calibrated camera position")
+    sa.add_argument("game")
+    sa.add_argument("set")
+    sa.add_argument("--court", required=True, help="calibration name")
+    sa.add_argument("--start", default="0")
+    sa.add_argument("--end")
+    sa.set_defaults(fn=cmd_set_add)
+
+    def stage_parser(name, help, fn, sets_opt=True):
+        sp = sub.add_parser(name, help=help)
+        sp.add_argument("game")
+        if sets_opt:
+            sp.add_argument("sets", nargs="*", help="sets to process (default: all)")
         sp.add_argument("--settings", help="JSON file overriding Settings fields")
+        sp.set_defaults(fn=fn)
+        return sp
 
     def detect_opts(sp):
-        sp.add_argument("--start", default="0", help="first frame or time, e.g. 8:55")
-        sp.add_argument("--end", help="stop before this frame or time, e.g. 8:27")
-        sp.add_argument("--no-ocr", action="store_true", help="skip jersey number OCR (much faster)")
-        sp.add_argument("--ball-weights", help="YOLO weights fine-tuned on volleyballs (recommended)")
-        sp.add_argument("--device", default="cpu", help="cpu, intel:cpu / intel:gpu (OpenVINO, fastest on Intel laptops), cuda:0, mps")
+        sp.add_argument("--no-ocr", action="store_true", help="skip jersey number OCR (faster)")
+        sp.add_argument("--ball-weights", help="YOLO weights fine-tuned on volleyballs")
+        sp.add_argument("--device", default="cpu", help="cpu, intel:cpu / intel:gpu (OpenVINO), cuda:0, mps")
 
-    def render_opts(sp):
-        sp.add_argument("--map-only", action="store_true", help="bird's-eye map without the source video")
-
-    d = sub.add_parser("detect", help="stage 1: detection, tracking, OCR (slow, cached)")
-    common(d)
-    detect_opts(d)
-    d.add_argument("--court", help="calibration; enables the far-court detection band")
-    d.set_defaults(fn=cmd_detect)
-
-    a = sub.add_parser("analyze", help="stage 2: rallies and stats from cached detections")
-    common(a, video=False)
-    a.add_argument("out_dir", nargs="?", help="same as -o")
-    a.add_argument("--court", required=True)
-    a.set_defaults(fn=cmd_analyze)
-
-    r = sub.add_parser("render", help="stage 3: bird's-eye video")
-    common(r, video=False)
-    r.add_argument("out_dir", nargs="?", help="same as -o")
-    r.add_argument("--court", required=True)
-    render_opts(r)
-    r.set_defaults(fn=cmd_render)
-
-    po = sub.add_parser("pose", help="body keypoints around ball contacts (improves who-touched-it and action types)")
-    common(po, video=False)
-    po.add_argument("out_dir", nargs="?", help="same as -o")
-    po.add_argument("--court", required=True)
-    po.add_argument("--device", default="cpu")
-    po.set_defaults(fn=cmd_pose)
-
-    ro = sub.add_parser("roster", help="contact sheet of player slots + roster.json to name them by hand")
-    common(ro, video=False)
-    ro.add_argument("out_dir", nargs="?", help="same as -o")
-    ro.add_argument("--court", required=True)
-    ro.set_defaults(fn=cmd_roster)
-
-    mg = sub.add_parser("merge", help="combine stats of several analysed segments (e.g. both halves)")
-    mg.add_argument("dirs", nargs="+", help="output directories of analysed segments")
-    mg.add_argument("-o", "--out", default="match")
-    mg.set_defaults(fn=cmd_merge)
-
-    run = sub.add_parser("run", help="all stages")
-    common(run)
-    run.add_argument("--court", required=True)
+    run = stage_parser("run", "all stages for the given sets", cmd_run)
     detect_opts(run)
-    render_opts(run)
-    run.add_argument("--no-pose", action="store_true", help="skip the pose pass")
-    run.set_defaults(fn=cmd_run)
+    run.add_argument("--no-pose", action="store_true")
+    run.add_argument("--map-only", action="store_true", help="bird's-eye map without the source video")
+    run.add_argument("--jobs", type=int, default=1, help="process this many sets in parallel")
+
+    d = stage_parser("detect", "stage 1: detection, tracking, appearance, OCR (slow)", per_set(stage_detect))
+    detect_opts(d)
+    stage_parser("analyze", "stage 2: identity, rallies, stats (seconds)", per_set(stage_analyze))
+    po = stage_parser("pose", "stage 3: body keypoints around contacts", per_set(stage_pose))
+    po.add_argument("--device", default="cpu")
+    r = stage_parser("render", "stage 4: bird's-eye video", per_set(stage_render))
+    r.add_argument("--map-only", action="store_true")
+    stage_parser("roster", "contact sheet + roster.json to name player slots by hand", cmd_roster)
+    stage_parser("merge", "combine all analysed sets into the match stat sheet", cmd_merge, sets_opt=False)
 
     args = p.parse_args(argv)
-    if getattr(args, "out_dir", None):
-        args.out = args.out_dir
     args.fn(args)
 
 

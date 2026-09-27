@@ -9,39 +9,56 @@ Takes a volleyball video from a fixed camera and produces:
 ## Quick start
 
 ```bash
-uv venv && uv pip install -e '.[dev]'          # CPU is fine, GPU is much faster (--device cuda:0)
+uv venv && uv pip install -e '.[dev]'
 
-theia calibrate game.mp4 -o court.json          # click the court corners once per camera position
-theia run game.mp4 --court court.json -o out    # detect -> analyze -> render
+# 1. register the game (the video stays where it is; data/ gets a link to it)
+theia game new 2026-09-27_club --video ~/Downloads/GX013416.MP4 --team-a Us --team-b Them
+
+# 2. calibrate each camera position (click the half nearest the camera as side A)
+theia calibrate 2026-09-27_club --name court1 --frame 5:00
+theia calibrate 2026-09-27_club --name court2 --frame 15:00
+
+# 3. split the video into sets: time ranges filmed from one calibrated position
+theia set add 2026-09-27_club set1 --court court1 --end 8:27
+theia set add 2026-09-27_club set2 --court court2 --start 8:55
+
+# 4. process (all sets; --jobs 2 runs sets in parallel on a machine that can take it)
+theia run 2026-09-27_club --device intel:cpu
+theia game show 2026-09-27_club                  # which stages are done per set
+
+# 5. optional: name players by hand, then re-analyse (seconds)
+theia roster 2026-09-27_club set1                # fill data/games/.../sets/set1/roster.json
+theia analyze 2026-09-27_club set1
+
+# 6. one stat sheet for the match
+theia merge 2026-09-27_club                      # data/games/.../match/stats.xlsx
 ```
 
-To try it quickly, process a short clip first: `--start 0 --end 900` (30 s at 30 fps) and `--no-ocr`.
+Try a short range first (`theia set add ... trial --court court1 --start 5:00 --end 6:00`).
 
-Outputs in `out/`:
+## Layout
 
-| file | contents |
-|---|---|
-| `birdseye.mp4` | annotated source video beside the court map (`--map-only` to drop the source) |
-| `stats.xlsx` | sheets `players`, `rallies`, `touches` |
-| `stats.csv`, `rallies.csv`, `touches.csv` | the same data as CSV |
-| `player_tracks.csv`, `ball_track.csv`, `contacts.csv` | per-frame intermediate data, for debugging and tuning |
-| `detections.csv`, `balls.csv`, `ocr.csv`, `meta.json` | stage-1 cache |
-
-## Footage filmed from behind the endline with a camera that moves between sets
-
-Example: GoPro on the floor behind the endline, carried to the other end when the teams change sides (in `GX013416.MP4` the change is at 8:27–8:55). The camera is in a different place before and after the change, so each part needs its own calibration. Always click the **half nearest the camera as side A**, so your team is `A` in both parts and the stats merge cleanly:
-
-```bash
-V=~/Downloads/GX013416.MP4
-theia calibrate $V --frame 5:00  -o court1.json   # green lines = volleyball court; click all points you can see
-theia calibrate $V --frame 15:00 -o court2.json
-
-theia run $V --court court1.json --end 8:27   -o set1
-theia run $V --court court2.json --start 8:55 -o set2
-theia merge set1 set2 -o match                     # match/stats.xlsx
+```
+theia/            package            tests/     synthetic tests
+models/           weights, OpenVINO exports, torch-hub / EasyOCR caches    (git-ignored)
+data/games/<game>/                                                           (git-ignored)
+    game.json                video path, team names, sets, settings overrides
+    source/                  link to the original video
+    calib/court1.json|png    one calibration per camera position
+    sets/<set>/
+        set.json             time range + calibration
+        cache/               expensive: detections, balls, ocr, appearance, pose, whistles
+        analysis/            cheap, re-computable: player tracks/positions, tracklets, ball, contacts,
+                             touches, rallies, stats.csv / stats.xlsx
+        renders/birdseye.mp4
+        roster.json|png      hand-made player names for this set
+        run.log              when run with --jobs
+    match/                   stats merged over all sets
 ```
 
-With 6 or more clicked points, the GoPro's lens distortion is fitted automatically. Check the saved `court1.png` overlay: the yellow lines should sit exactly on the court lines.
+Sets are independent (they share only the read-only video and calibrations), so they can be
+processed in parallel or on different machines. `THEIA_DATA` / `THEIA_MODELS` move the roots.
+Game-wide setting overrides go into `game.json` under `"settings"`; `--settings file.json` overrides per run.
 
 ## How it works
 
