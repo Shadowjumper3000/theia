@@ -310,7 +310,7 @@ def stage_label(args, set_id: str):
     game, sp, *_ = _set_context(args, set_id, need_court=False)
     contacts = sp.work / "contacts.csv"
     candidates = sp.work / "candidates.csv"
-    source = contacts if contacts.exists() else candidates
+    source = candidates if candidates.exists() else contacts  # candidates carry the rally grouping (skip key)
     if not source.exists():
         raise SystemExit(f"nothing to label yet for {set_id}: run `theia candidates {game.id} {set_id}` first")
     tracks = sp.work / "player_tracks.csv"
