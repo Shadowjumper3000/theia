@@ -133,6 +133,14 @@ def stage_detect(args, set_id: str):
                  ball_weights=args.ball_weights, device=args.device, court=court)
 
 
+def stage_ball(args, set_id: str):
+    from .vballnet import detect_ball
+
+    game, sp, cfg, court, s = _set_context(args, set_id)
+    meta = json.loads((sp.work / "meta.json").read_text())
+    detect_ball(game.video, sp.work / "balls_vballnet.csv", meta["start"], meta["end"])
+
+
 def stage_analyze(args, set_id: str, quiet: bool = False):
     from .analyze import analyze, save, summary
 
@@ -172,6 +180,7 @@ def stage_render(args, set_id: str, a=None):
 def run_set(args, set_id: str):
     """detect -> analyze -> pose -> analyze -> render, for one set."""
     stage_detect(args, set_id)
+    stage_ball(args, set_id)
     stage_analyze(args, set_id, quiet=True)  # first pass: finds the contacts pose should look at
     if not args.no_pose:
         stage_pose(args, set_id)
@@ -210,6 +219,20 @@ def per_set(stage):
         for sid in _sets(args):
             stage(args, sid)
     return cmd
+
+
+def stage_label(args, set_id: str):
+    import pandas as pd
+
+    from .label import label_touches
+
+    game, sp, *_ = _set_context(args, set_id)
+    contacts = sp.work / "contacts.csv"
+    if not contacts.exists():
+        stage_analyze(args, set_id, quiet=True)
+    fps = json.loads((sp.work / "meta.json").read_text())["fps"]
+    label_touches(game.video, pd.read_csv(contacts), pd.read_csv(sp.work / "player_tracks.csv"),
+                  game.root / f"{set_id}_touch_labels.csv", fps)
 
 
 def cmd_roster(args):
@@ -301,12 +324,14 @@ def main(argv=None):
 
     d = stage_parser("detect", "stage 1: detection, tracking, appearance, OCR (slow)", per_set(stage_detect))
     detect_opts(d)
+    stage_parser("ball", "stage 1b: VballNet ball detection (adds to YOLO's ball candidates)", per_set(stage_ball))
     stage_parser("analyze", "stage 2: identity, rallies, stats (seconds)", per_set(stage_analyze))
     po = stage_parser("pose", "stage 3: body keypoints around contacts", per_set(stage_pose))
     po.add_argument("--device", default="cpu")
     r = stage_parser("render", "stage 4: bird's-eye video", per_set(stage_render))
     r.add_argument("--map-only", action="store_true")
     stage_parser("roster", "contact sheet + roster.json to name player slots by hand", cmd_roster)
+    stage_parser("label", "label detected touches with one key each (training data for actions)", per_set(stage_label))
     stage_parser("merge", "combine all analysed sets into the match stat sheet", cmd_merge, sets_opt=False)
 
     args = p.parse_args(argv)

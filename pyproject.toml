@@ -17,6 +17,7 @@ dependencies = [
     "timm",              # PARSeq jersey-number recogniser (loaded via torch.hub)
     "pytorch_lightning",
     "openvino",          # --device intel:cpu / intel:gpu
+    "onnxruntime",       # VballNet ball detector
 ]
 
 [project.optional-dependencies]

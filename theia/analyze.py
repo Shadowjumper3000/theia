@@ -42,6 +42,8 @@ def analyze(sp: SetPaths, court: Court, s: Settings) -> Analysis:
     fps, start, end, H = meta["fps"], meta["start"], meta["end"], meta["height"]
     dets = pd.read_csv(cache / "detections.csv")
     balls = pd.read_csv(cache / "balls.csv")
+    if (cache / "balls_vballnet.csv").exists():  # second ball detector: merge its candidates
+        balls = pd.concat([balls, pd.read_csv(cache / "balls_vballnet.csv")], ignore_index=True)
     ocr = pd.read_csv(cache / "ocr.csv")
 
     players, tracklets = build_players(dets, ocr, court, fps, s, Appearance.load(cache / "appearance.npz"),
