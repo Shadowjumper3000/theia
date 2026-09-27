@@ -302,6 +302,14 @@ def stage_candidates(args, set_id: str):
     print(f"[{set_id}] {len(out)} touch candidates -> {sp.work / 'candidates.csv'}")
 
 
+def stage_fix_teams(args, set_id: str):
+    from .label import fix_teams
+
+    game, sp, *_ = _set_context(args, set_id, need_court=False)
+    fps = json.loads((sp.work / "meta.json").read_text())["fps"]
+    fix_teams(game.video_for(set_id), game.root / f"{set_id}_touch_labels.csv", fps)
+
+
 def stage_label(args, set_id: str):
     import pandas as pd
 
@@ -419,6 +427,8 @@ def main(argv=None):
     r = stage_parser("render", "stage 4: bird's-eye video", per_set(stage_render))
     r.add_argument("--map-only", action="store_true")
     stage_parser("roster", "contact sheet + roster.json to name player slots by hand", cmd_roster)
+    ft = stage_parser("fix-teams", "re-set the team of already labelled touches (N near / F far)", None)
+    ft.set_defaults(fn=per_set(stage_fix_teams))
     ca = stage_parser("candidates", "ball-only pass: touch candidates to label (no calibration needed)",
                       per_set(stage_candidates))
     ca.add_argument("--threads", type=int, default=6, help="CPU threads for the ball network")

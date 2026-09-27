@@ -13,15 +13,19 @@ import numpy as np
 import pandas as pd
 
 ACTIONS = {"s": "serve", "r": "reception", "t": "set", "a": "attack", "b": "block", "d": "dig", "f": "free-ball"}
-# lowercase = team A (near the camera), Shift+letter = team B (far side): one key per touch
-KEYS = {ord(k): (v, "A") for k, v in ACTIONS.items()} | {ord(k.upper()): (v, "B") for k, v in ACTIONS.items()}
+FAR = {"1": "serve", "2": "reception", "3": "set", "4": "attack", "5": "block", "6": "dig", "7": "free-ball"}
+# letters = team A (near the camera), digits = team B (far side): one key per touch.
+# (Shift+letter does not reach an OpenCV window on every desktop, so no modifiers.)
+KEYS = {ord(k): (v, "A") for k, v in ACTIONS.items()} | {ord(k): (v, "B") for k, v in FAR.items()}
 KEYS |= {ord("n"): ("no-touch", None), ord("z"): ("point", "A"), ord("x"): ("point", "B")}
-HELP = ("s serve r reception t set a attack b block d dig f free-ball (Shift = far team)   "
+HELP = ("near team: s serve r reception t set a attack b block d dig f free-ball   far team: 1-7 same order   "
         "n not a touch   z/x point to near/far team   k skip to next rally   space pause   backspace undo   Esc quit")
 LEGEND = [
-    "WHO TOUCHED IT?  key = near team,  Shift+key = far team",
-    "  S serve   R reception   T set   A attack",
-    "  B block   D dig         F free ball",
+    "NEAR TEAM (letters)          FAR TEAM (numbers)",
+    "  S serve     R reception      1 serve    2 reception",
+    "  T set       A attack         3 set      4 attack",
+    "  B block     D dig            5 block    6 dig",
+    "  F free ball                  7 free ball",
     "NOT A TOUCH / RALLY END",
     "  N  not a touch (bounce, toss, dead ball)",
     "  Z  point won by near team   X  by far team",
@@ -41,7 +45,7 @@ def _legend(img: np.ndarray, status: str) -> None:
     roi = img[0:h, 0:w]
     roi[:] = (roi * 0.25).astype(img.dtype)
     for k, t in enumerate(lines):
-        color = (0, 255, 255) if k == 0 else (120, 220, 255) if t.isupper() or t.startswith(("WHO", "NOT", "CONTROL")) \
+        color = (0, 255, 255) if k == 0 else (120, 220, 255) if t.startswith(("NEAR", "NOT", "CONTROL")) \
             else (255, 255, 255)
         cv2.putText(img, t, (15, 35 + k * lh), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2, cv2.LINE_AA)
 
@@ -133,3 +137,61 @@ def label_touches(video: str | Path, contacts: pd.DataFrame, players: pd.DataFra
         cv2.destroyWindow(win)
     print(f"saved {len(rows)} labels to {out_csv}")
     return out_csv
+
+
+def fix_teams(video: str | Path, labels_csv: Path, fps: float, window_s: float = 0.8) -> Path:
+    """Second pass over already labelled touches: press N (near) or F (far) to set the team."""
+    from .court import _use_x11_for_opencv_windows
+
+    _use_x11_for_opencv_windows()
+    lab = pd.read_csv(labels_csv)
+    todo = lab.index[~lab.label.isin(["no-touch", "skipped", "point"])]
+    cap = cv2.VideoCapture(str(video))
+    win = "theia fix teams  (N near team   F far team   Space pause   Backspace back   Esc save+quit)"
+    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(win, 1600, 900)
+    half = int(window_s * fps)
+    k = 0
+    try:
+        while k < len(todo):
+            i = todo[k]
+            clip = _clip(cap, int(lab.loc[i, "frame"]), half)
+            j, paused, done = 0, False, False
+            while not done:
+                f, frame = clip[j % len(clip)]
+                vis = frame.copy()
+                if f == lab.loc[i, "frame"]:
+                    cv2.rectangle(vis, (0, 0), (vis.shape[1] - 1, vis.shape[0] - 1), (0, 0, 255), 12)
+                _legend_lines(vis, [f"{k + 1}/{len(todo)}   {lab.loc[i, 'label']}   now: team {lab.loc[i, 'team']}",
+                                    "", "N  near team touched it", "F  far team touched it",
+                                    "Space pause   Backspace back   Esc save+quit"])
+                cv2.imshow(win, vis)
+                key = cv2.waitKey(int(1000 / fps) * (3 if f == lab.loc[i, "frame"] else 1)) & 0xFF
+                if key == 27:
+                    raise KeyboardInterrupt
+                if key == ord(" "):
+                    paused = not paused
+                elif key in (ord("n"), ord("f")):
+                    lab.loc[i, "team"] = "A" if key == ord("n") else "B"
+                    lab.to_csv(labels_csv, index=False)
+                    k, done = k + 1, True
+                elif key == 8:
+                    k, done = max(0, k - 1), True
+                if not paused:
+                    j += 1
+    except KeyboardInterrupt:
+        pass
+    finally:
+        cap.release()
+        cv2.destroyWindow(win)
+    return labels_csv
+
+
+def _legend_lines(img: np.ndarray, lines: list[str]) -> None:
+    scale, lh = 0.9, 38
+    w = int(max(cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)[0][0] for t in lines)) + 30
+    roi = img[0:lh * len(lines) + 20, 0:w]
+    roi[:] = (roi * 0.25).astype(img.dtype)
+    for k, t in enumerate(lines):
+        cv2.putText(img, t, (15, 38 + k * lh), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 255, 255) if k == 0 else (255, 255, 255), 2,
+                    cv2.LINE_AA)
