@@ -23,7 +23,8 @@ CROP = (96, 96)  # fused chest crops are resized to this before stacking
 def _isolated(rows: pd.DataFrame, all_boxes: pd.DataFrame) -> pd.Series:
     """True where no other person's box overlaps this one by more than 10%."""
     m = rows.reset_index().merge(all_boxes, on="frame", suffixes=("", "_o"))
-    m = m[m.track_id != m.track_id_o]
+    own = m.raw_track_id if "raw_track_id" in m else m.track_id  # player rows carry split ids, detections raw ones
+    m = m[own != m.track_id_o]
     iw = (np.minimum(m.x2, m.x2_o) - np.maximum(m.x1, m.x1_o)).clip(lower=0)
     ih = (np.minimum(m.y2, m.y2_o) - np.maximum(m.y1, m.y1_o)).clip(lower=0)
     ov = (iw * ih / ((m.x2 - m.x1) * (m.y2 - m.y1))).groupby(m["index"]).max()

@@ -103,9 +103,12 @@ class Settings:
     w_serve_first_move: float = 0.8
     w_server_seen: float = 0.3
     w_landing: float = 0.8
+    rally_windows: str = "whistle"  # whistle | activity
+    ball_fast_frac: float = 0.008
+    whistle_veto_s: float = 1.5  # fast flight this close before and after a whistle = play went on  # frame heights per frame: a served / attacked ball, not a toss back
     rally_join_gap_s: float = 3.5  # ball activity closer than this belongs to one rally
     min_dead_s: float = 6.0  # a new rally can't start sooner after the previous one ends
-    whistle_lead_s: float = 10.0  # a rally needs a whistle at most this long before its first activity
+    whistle_lead_s: float = 9.0  # a rally needs a whistle at most this long before its first activity
     min_rally_contacts: int = 2
     min_rally_s: float = 1.5
     ball_active_frac: float = 0.004  # ball moving this fast (frame heights per frame) = play

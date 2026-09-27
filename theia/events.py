@@ -301,6 +301,38 @@ def _decide_servers(serve_ev: list[dict], win_ev: list[dict], switch_prior: floa
     return seq[::-1]
 
 
+def whistle_windows(ball: np.ndarray, start: int, fps: float, frame_h: int, whistles: list[int],
+                    s: Settings) -> list[tuple[int, int]]:
+    """Rally windows from the referee's whistles, validated by the ball:
+    - a whistle while the ball is in fast flight is not a real one (crowd, other court);
+    - a rally runs from a whistle to the next real whistle;
+    - it is a rally only if a fast, serve-like flight happens within whistle_lead_s after
+      its opening whistle (timeouts, substitutions and set breaks have none)."""
+    speed = np.hypot(*np.diff(ball, axis=0).T) / frame_h
+    fast = np.nan_to_num(speed) >= s.ball_fast_frac
+    pad = int(s.whistle_veto_s * fps)
+
+    def fast_near(f: int) -> bool:
+        """Play going on through the whistle: fast flight just before AND just after it.
+        (After a point the ball often still flies away, but nobody plays it on.)"""
+        i = f - start
+        before = fast[max(0, i - pad): max(0, i)].any()
+        after = fast[max(0, i + int(0.3 * fps)): max(0, i + pad + int(0.3 * fps))].any()
+        return bool(before and after)
+
+    real = [w for w in sorted(whistles) if not fast_near(w)]
+    ends = real[1:] + [start + len(ball) - 1]
+    out = []
+    lead = int(s.whistle_lead_s * fps)
+    for w, e in zip(real, ends):
+        if e - w < s.min_rally_s * fps:
+            continue
+        i = w - start
+        if fast[max(0, i): max(0, i + lead)].any():
+            out.append((w, e))
+    return out
+
+
 def _whistle_rallies(contacts, ball, start, fps, court, s, whistles, servers, near_team, frame_h=1080) -> list[Rally]:
     """Rallies in activity windows opened by a serve whistle (see play_windows).
 
@@ -309,7 +341,9 @@ def _whistle_rallies(contacts, ball, start, fps, court, s, whistles, servers, ne
     the serving team of every rally jointly (winner of one rally = server of the next), then
     builds the touch sequences and scores."""
     windows = []
-    for w, end in play_windows(contacts, ball, start, fps, frame_h, whistles, s):
+    wins = (whistle_windows(ball, start, fps, frame_h, whistles, s) if s.rally_windows == "whistle"
+            else play_windows(contacts, ball, start, fps, frame_h, whistles, s))
+    for w, end in wins:
         inside = [c for c in contacts if w < c.frame < end]
         if not any(c.kind == "player" for c in inside):
             continue
