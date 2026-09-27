@@ -46,27 +46,48 @@ class Appearance:
         return cls(z["frame"], z["track_id"], z["emb"].astype(np.float32), z["color"])
 
 
-def split_at_net(df: pd.DataFrame, fps: float, min_s: float = 0.3) -> pd.DataFrame:
+def _trusted(df: pd.DataFrame, s: Settings) -> pd.Series:
+    """Rows whose court position can be believed: feet visible and inside the playing area
+    (a track's first frames and partly hidden players project far off the court)."""
+    m = s.play_area_margin_m
+    ok = df.cx.between(-m, LENGTH + m) & df.cy.between(-m, WIDTH + m)
+    if "hidden_feet" in df:
+        ok &= ~df.hidden_feet
+    return ok
+
+
+def split_at_net(df: pd.DataFrame, fps: float, min_s: float = 1.0, band_m: float = 0.5) -> pd.DataFrame:
     """Players never cross the net, so a track that does is the tracker swapping two people.
-    Give each same-side stretch (ignoring flickers shorter than min_s) its own track id."""
+    A switch counts only when the track stays more than band_m past the net for min_s:
+    blockers stand right at the net and far-side depth noise makes their feet flicker
+    across it, which must not chop them into pieces."""
     df = df.sort_values(["track_id", "frame"])
-    side = (df.cx.to_numpy() >= NET_X).astype(int)
+    x = df.cx.where(_trusted(df, Settings())).groupby(df.track_id).transform(lambda v: v.ffill().bfill())
+    x = x.fillna(df.cx).to_numpy()  # hidden-feet positions are unreliable: carry the last good one
     tid = df.track_id.to_numpy()
     frame = df.frame.to_numpy()
-    new = tid.astype(np.int64) * 1000  # sub-track ids: original*1000 + piece
-    piece, cur, run_start = 0, None, 0
-    for i in range(len(df)):
-        if i == 0 or tid[i] != tid[i - 1]:
-            piece, cur, run_start = 0, side[i], i
-        elif side[i] != cur:
-            # does the other side persist for min_s? then it's a real switch
-            j = i
-            while j < len(df) and tid[j] == tid[i] and side[j] != cur:
-                j += 1
-            if (frame[j - 1] - frame[i]) / fps >= min_s:
-                piece += 1
-                cur = side[i]
-        new[i] = tid[i] * 1000 + piece
+    new = np.empty(len(df), dtype=np.int64)
+    i = 0
+    while i < len(df):
+        j = i
+        while j < len(df) and tid[j] == tid[i]:
+            j += 1  # rows i..j-1 are one raw track
+        piece = 0
+        side = 1 if np.median(x[i:min(j, i + 15)]) >= NET_X else 0
+        k = i
+        while k < j:
+            new[k] = tid[k] * 1000 + piece
+            beyond = (x[k] < NET_X - band_m) if side else (x[k] > NET_X + band_m)
+            if beyond:  # how long does it stay clearly on the other side?
+                m = k
+                while m < j and ((x[m] < NET_X) if side else (x[m] >= NET_X)):
+                    m += 1
+                if (frame[m - 1] - frame[k]) / fps >= min_s:
+                    piece += 1
+                    side = 1 - side
+                    new[k] = tid[k] * 1000 + piece
+            k += 1
+        i = j
     return df.assign(raw_track_id=tid, track_id=new)
 
 
@@ -94,20 +115,25 @@ def _overlap(a: list[tuple[int, int]], b: list[tuple[int, int]]) -> int:
 
 
 def tracklet_table(df: pd.DataFrame, app: Appearance | None, fps: float, s: Settings) -> pd.DataFrame:
-    """One row per raw track: time span, where it is, how it moves, what it looks like."""
+    """One row per raw track: time span, where it is, how it moves, what it looks like.
+    Positions come from rows with visible feet when a track has any."""
     df = df.sort_values("frame")
+    good = _trusted(df, s)
+    has_good = good.groupby(df.track_id).transform("any")
+    pos_rows = df[good | ~has_good]
     g = df.groupby("track_id")
-    head, tail = g.head(3).groupby("track_id"), g.tail(3).groupby("track_id")
+    gp = pos_rows.groupby("track_id")
+    head, tail = gp.head(5).groupby("track_id"), gp.tail(5).groupby("track_id")
     h, w = df.y2 - df.y1, df.x2 - df.x1
     inplay = df.cx.between(-3.5, LENGTH + 3.5) & df.cy.between(-1.0, WIDTH + 1.0)
     t = pd.DataFrame({
         "f0": g.frame.min(), "f1": g.frame.max(), "n": g.size(),
-        "x0": head.cx.mean(), "y0": head.cy.mean(), "x1": tail.cx.mean(), "y1": tail.cy.mean(),
-        "mx": g.cx.median(), "my": g.cy.median(),
-        "spread": np.hypot(g.cx.std().fillna(0), g.cy.std().fillna(0)),
+        "x0": head.cx.median(), "y0": head.cy.median(), "x1": tail.cx.median(), "y1": tail.cy.median(),
+        "mx": gp.cx.median(), "my": gp.cy.median(),
+        "spread": np.hypot(gp.cx.std().fillna(0), gp.cy.std().fillna(0)),
         "inplay": inplay.groupby(df.track_id).mean(),
         "seated": (h / w.clip(lower=1) < s.seated_aspect).groupby(df.track_id).mean(),
-        "side_a": (df.cx < NET_X).groupby(df.track_id).mean(),
+        "side_a": (pos_rows.cx < NET_X).groupby(pos_rows.track_id).mean(),
     })
     t["span_s"] = (t.f1 - t.f0 + 1) / fps
     t["ivals"] = df.groupby("track_id").frame.agg(lambda f: _intervals(f.to_numpy(), int(0.5 * fps)))
@@ -253,81 +279,94 @@ def _chain_table(t: pd.DataFrame, chain: pd.Series) -> pd.DataFrame:
     return ct
 
 
-def _assign_lanes(ct: pd.DataFrame, cnum: np.ndarray, fps: float, s: Settings) -> np.ndarray:
-    """Pack motion chains into `max_players_per_team` lanes (a team has 6 on court).
+def _items(tab: pd.DataFrame, num: np.ndarray, chain: np.ndarray) -> list[dict]:
+    cols = ("f0", "f1", "x0", "y0", "x1", "y1", "emb", "color", "ivals", "n")
+    return [dict(zip(cols, vals), num=nm, chain=ch)
+            for vals, nm, ch in zip(zip(*(tab[c].to_list() for c in cols)), num, chain)]
 
-    Longest chains are placed first (most reliable), each into the lane where it fits best:
-    no time overlap with the lane's chains (hard), smooth motion to the lane's chains just
-    before / after it, similar appearance and shirt colour, agreeing jersey number.
-    Chains that fit no lane (a 7th simultaneous person: coach, substitute at the line) are
-    noise (-1)."""
-    n_lanes = s.max_players_per_team
-    lanes: list[list[int]] = [[] for _ in range(n_lanes)]
-    lane_num: list[float] = [np.nan] * n_lanes
-    f0, f1 = ct.f0.to_numpy(), ct.f1.to_numpy()
-    x0, y0, x1, y1 = (ct[c].to_numpy() for c in ("x0", "y0", "x1", "y1"))
-    emb = ct.emb.to_list()
-    col = ct.color.to_list()
-    out = np.full(len(ct), -1)
 
-    def motion(a: int, b: int) -> float:  # chain a ends before chain b starts
-        gap = (f0[b] - f1[a]) / fps
-        if gap > s.smooth_max_gap_s:
-            return 0.5  # long absence (left the frame / hidden): position says little
-        rel = np.hypot(x1[a] - x0[b], y1[a] - y0[b]) / (1.0 + s.stitch_speed_mps * gap)
-        return rel if rel <= 1.5 else np.inf  # a teleport means a different person
-
-    ivals = ct.ivals.to_list()
+def _pack(items: list[dict], lanes: list[list[dict]], lane_num: list[float], fps: float, s: Settings) -> np.ndarray:
+    """Lane packing in time order. An item goes into the lane where it fits best:
+    no time overlap with the lane's items beyond a hand-over tolerance (hard), plausible motion
+    to the lane's items just before / after it, similar appearance and shirt colour, agreeing
+    jersey number. Returns the lane per item (-1 = fits nowhere)."""
     tol = int(0.5 * fps)  # tracker hand-overs and duplicate boxes overlap briefly
 
-    def cost(c: int, lane: list[int], k: int) -> float:
-        if sum(_overlap(ivals[c], ivals[m]) for m in lane if f0[c] <= f1[m] and f0[m] <= f1[c]) > tol:
+    def motion(a: dict, b: dict) -> float:  # a starts before b
+        gap = max(0.0, (b["f0"] - a["f1"]) / fps)  # tolerated hand-over overlaps count as no gap
+        if gap > s.smooth_max_gap_s:
+            return 0.75  # long absence (left the frame / hidden): possible, but an empty lane is likelier
+        # allowance: walking speed times the gap, plus position noise (far-side depth is coarse)
+        rel = np.hypot(a["x1"] - b["x0"], a["y1"] - b["y0"]) / (s.handover_noise_m + s.stitch_speed_mps * gap)
+        return rel if rel <= 1.0 else np.inf  # a teleport means a different person
+
+    def cost(c: dict, lane: list[dict], k: int) -> float:
+        if sum(_overlap(c["ivals"], m["ivals"]) for m in lane if c["f0"] <= m["f1"] and m["f0"] <= c["f1"]) > tol:
             return np.inf
-        cst = 0.0
-        before = [m for m in lane if f1[m] < f0[c]]
-        after = [m for m in lane if f0[m] > f1[c]]
-        cst += motion(max(before, key=lambda m: f1[m]), c) if before else 0.5
-        cst += motion(c, min(after, key=lambda m: f0[m])) if after else 0.5
-        if emb[c] is not None:
-            es = [emb[m] for m in lane if emb[m] is not None]
+        before = [m for m in lane if m["f0"] < c["f0"]]
+        after = [m for m in lane if m["f0"] >= c["f0"]]
+        cst = motion(max(before, key=lambda m: m["f1"]), c) if before else 0.5
+        cst += motion(c, min(after, key=lambda m: m["f0"])) if after else 0.5
+        if c["emb"] is not None:
+            es = [m["emb"] for m in lane if m["emb"] is not None]
             if es:
                 mean = np.mean(es, axis=0)
-                cst += s.id_w_appearance * (1 - float(emb[c] @ mean / (np.linalg.norm(mean) + 1e-9)))
-        if col[c] is not None:
-            cs = [col[m] for m in lane if col[m] is not None]
+                cst += s.id_w_appearance * (1 - float(c["emb"] @ mean / (np.linalg.norm(mean) + 1e-9)))
+        if c["color"] is not None:
+            cs = [m["color"] for m in lane if m["color"] is not None]
             if cs:
-                cst += s.id_w_color * min(float(np.linalg.norm(col[c] - np.median(cs, axis=0))) / COLOR_SCALE, 2.0)
-        if not np.isnan(cnum[c]) and not np.isnan(lane_num[k]):
-            cst += -1.0 if cnum[c] == lane_num[k] else 5.0
+                cst += s.id_w_color * min(float(np.linalg.norm(c["color"] - np.median(cs, axis=0))) / COLOR_SCALE, 2.0)
+        if not np.isnan(c["num"]) and not np.isnan(lane_num[k]):
+            cst += -1.0 if c["num"] == lane_num[k] else 5.0
+        if any(m["chain"] == c["chain"] for m in lane):
+            cst -= 1.5  # motion-linked to fragments already in this lane: very likely the same player
         return cst
 
-    for c in np.argsort(-(f1 - f0)):
+    out = np.full(len(items), -1)
+    idx_of = {id(it): i for i, it in enumerate(items)}
+    # time order, like live tracking: each fragment continues the lane that fits it best
+    for i in sorted(range(len(items)), key=lambda i: items[i]["f0"]):
+        c = items[i]
         costs = [cost(c, lane, k) for k, lane in enumerate(lanes)]
         k = int(np.argmin(costs))
-        if np.isfinite(costs[k]):
-            lanes[k].append(c)
-            out[c] = k
-            if np.isnan(lane_num[k]) and not np.isnan(cnum[c]):
-                lane_num[k] = cnum[c]
+        if not np.isfinite(costs[k]):
+            # every lane busy: a solid track may evict clearly weaker fragments in its way
+            best = None
+            for k2, lane in enumerate(lanes):
+                blocking = [m for m in lane if _overlap(c["ivals"], m["ivals"]) > 0]
+                if blocking and sum(m["n"] for m in blocking) * 2 < c["n"]:
+                    rest = [m for m in lane if m not in blocking]
+                    cst = cost(c, rest, k2) + sum(m["n"] for m in blocking) / max(c["n"], 1)
+                    if np.isfinite(cst) and (best is None or cst < best[0]):
+                        best = (cst, k2, blocking)
+            if best is None:
+                continue
+            _, k, blocking = best
+            for m in blocking:
+                lanes[k].remove(m)
+                out[idx_of[id(m)]] = -1
+        lanes[k].append(c)
+        out[i] = k
+        if np.isnan(lane_num[k]) and not np.isnan(c["num"]):
+            lane_num[k] = c["num"]
     return out
 
 
 def cluster_slots(t: pd.DataFrame, numbers: pd.Series, fps: float, s: Settings) -> pd.Series:
     """One team's tracklets -> slot label per tracklet (-1 = noise).
 
-    1. chain fragments by motion (short gaps, plausible jump; single linkage) - reliable;
-    2. pack chains into 6 lanes (players on court), longest first, by motion continuity,
-       appearance, colour and jersey number - never two chains in a lane at the same time."""
+    1. chain fragments by motion (short gaps, plausible jump; single linkage) - reliable links;
+    2. pack the fragments themselves into 6 lanes (a team has 6 on court), most detections
+       first, so solid tracks claim lanes before small pieces; fragments of the same motion
+       chain strongly prefer the same lane."""
     if len(t) == 0:
         return pd.Series(dtype=int)
     num = numbers.reindex(t.index).to_numpy(dtype=float, copy=True)
     Dm, Om = _pair_distances(t, fps, s, motion_only=True)
-    chain = pd.Series(_agglomerate(Dm, Om, num.copy(), s.id_link_threshold, single=True), index=t.index)
-    ct = _chain_table(t, chain)
-    cnum = pd.Series(num, index=t.index).groupby(chain).agg(
-        lambda v: v.dropna().mode().iloc[0] if v.notna().any() else np.nan).reindex(ct.index).to_numpy(dtype=float)
-    lane = pd.Series(_assign_lanes(ct, cnum, fps, s), index=ct.index)
-    return chain.map(lane)
+    chain = _agglomerate(Dm, Om, num.copy(), s.id_link_threshold, single=True)
+    lanes: list[list[dict]] = [[] for _ in range(s.max_players_per_team)]
+    lane_num = [np.nan] * s.max_players_per_team
+    return pd.Series(_pack(_items(t, num, chain), lanes, lane_num, fps, s), index=t.index)
 
 
 def vote_numbers(ocr: pd.DataFrame, key: pd.Series, s: Settings) -> pd.Series:

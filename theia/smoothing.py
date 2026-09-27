@@ -138,7 +138,7 @@ def _smooth_segment(raw: pd.DataFrame, pid: str, court: Court, dt: float, fps: f
         if ridx is not None:
             row = raw.iloc[ridx]
             airborne_out[i] = bool(airborne_meas[ridx])
-            if not airborne_out[i]:
+            if not airborne_out[i] and not bool(getattr(row, "hidden_feet", False)):  # hidden feet: position untrusted
                 box_w = row.x2 - row.x1
                 box_h = row.y2 - row.y1
                 u = (row.x1 + row.x2) / 2

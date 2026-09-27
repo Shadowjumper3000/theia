@@ -59,10 +59,25 @@ def analyze(sp: SetPaths, court: Court, s: Settings) -> Analysis:
     contacts = detect_contacts(ball, start, fps, H, players, court, s, load_pose(cache / "pose.csv"))
     whistles = _whistles(meta, cache, s)
     servers = find_servers(whistles, positions, fps, s) if len(positions) else {}
-    rallies = build_rallies(contacts, ball, start, fps, court, s, whistles, servers)
+    rallies = build_rallies(contacts, ball, start, fps, court, s, whistles, servers, near_team(court))
     ball_xyz = _ball_3d(ball, start, rallies, court, fps, s)
     return Analysis(meta, court, players, positions, tracklets, ball, ball_xyz, whistles, contacts, rallies,
                     player_stats(rallies))
+
+
+def near_team(court: Court) -> str | None:
+    """Which team's half the camera looks from (camera behind or near that endline), or None
+    for a side-on camera. Derived from the calibration, so it follows the camera between videos."""
+    try:
+        from .ball3d import camera_from_court
+        x = camera_from_court(court).center()[0]
+    except Exception:
+        return None
+    if x < 4.5:
+        return "A"
+    if x > 13.5:
+        return "B"
+    return None
 
 
 def _whistles(meta: dict, out_dir: Path, s: Settings) -> list[int]:

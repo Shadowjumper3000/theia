@@ -176,16 +176,19 @@ def find_servers(whistles: list[int], positions: pd.DataFrame, fps: float, s: Se
 
 def build_rallies(contacts: list[Contact], ball: np.ndarray, start: int, fps: float,
                   court: Court, s: Settings, whistles: list[int] | None = None,
-                  servers: dict[int, Contact] | None = None) -> list[Rally]:
+                  servers: dict[int, Contact] | None = None, near_team: str | None = None) -> list[Rally]:
     if whistles:
-        return _whistle_rallies(contacts, ball, start, fps, court, s, sorted(whistles), servers or {})
+        return _whistle_rallies(contacts, ball, start, fps, court, s, sorted(whistles), servers or {}, near_team)
     return _ball_rallies(contacts, ball, start, fps, court, s, whistles)
 
 
-def _serve_direction(ball: np.ndarray, start: int, w: int, fps: float) -> str | None:
-    """Serving team from the serve's flight, for a camera behind side A's endline: the first
-    fast ball run starting 0.8-8 s after the whistle moves up the image (away from the
-    camera) when A serves and down it (towards the camera) when B serves."""
+def _serve_direction(ball: np.ndarray, start: int, w: int, fps: float, near_team: str | None) -> str | None:
+    """Serving team from the serve's flight, for a camera behind one endline (near_team's):
+    the first fast ball run starting 0.8-8 s after the whistle moves up the image (away from
+    the camera) when the near team serves and down it when the far team serves. Says nothing
+    for a side-on camera (near_team None)."""
+    if near_team is None:
+        return None
     valid = ~np.isnan(ball[:, 0])
     i0, i1 = w - start + int(0.8 * fps), min(len(ball), w - start + int(8 * fps))
     i = i0
@@ -194,7 +197,7 @@ def _serve_direction(ball: np.ndarray, start: int, w: int, fps: float) -> str | 
             seg = ball[i:i + 8][valid[i:i + 8]]
             vy = np.polyfit(np.arange(len(seg)), seg[:, 1], 1)[0]
             if abs(vy) >= 8:  # px/frame: a served ball, not one being carried or bounced
-                return "A" if vy < 0 else "B"
+                return near_team if vy < 0 else other(near_team)
             i += 6
         else:
             i += 1
@@ -211,7 +214,7 @@ def _serving_team(first: Contact, second: Contact | None, s: Settings) -> tuple[
     return other(first.team), False  # first touch is the reception: the other team served
 
 
-def _whistle_rallies(contacts, ball, start, fps, court, s, whistles, servers) -> list[Rally]:
+def _whistle_rallies(contacts, ball, start, fps, court, s, whistles, servers, near_team) -> list[Rally]:
     """Rallies from the referee: a whistle opens a rally, the next whistle (or a seen floor
     bounce) closes it. Whistles with no player touch before the next one are not rallies.
     The server comes from positions at the whistle when visible, else from the first touches."""
@@ -224,7 +227,7 @@ def _whistle_rallies(contacts, ball, start, fps, court, s, whistles, servers) ->
         if not touches:
             continue
         sv = servers.get(w)
-        by_ball = _serve_direction(ball, start, w, fps)
+        by_ball = _serve_direction(ball, start, w, fps, near_team)
         if sv is not None and by_ball is not None and sv.team != by_ball:
             sv = None  # positions near the far endline are imprecise; the serve's flight is not
         if sv is not None:

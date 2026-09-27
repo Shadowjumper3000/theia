@@ -39,6 +39,7 @@ class Settings:
     max_players_per_team: int = 6  # on court at once
     max_slots_per_team: int = 9  # 6 + libero + substitutes over a segment
     min_tracklet_s: float = 0.3  # shorter fragments are noise
+    handover_noise_m: float = 2.0  # position jump tolerated between consecutive fragments of one player
     id_link_threshold: float = 0.45  # max combined distance to join two tracklets as one player
     id_w_appearance: float = 1.0
     id_w_color: float = 0.5
