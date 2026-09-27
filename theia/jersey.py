@@ -95,7 +95,10 @@ class JerseyReader:
     def read(self, frame: np.ndarray, box) -> list[tuple[int, float]]:
         """Accept a number only if the plain and contrast-boosted crops agree, or one is very
         sure. Side views produce spurious '1's (an arm edge), so '1' needs more confidence."""
-        crop = torso(frame, box)
+        return self.read_crop(torso(frame, box))
+
+    def read_crop(self, crop: np.ndarray) -> list[tuple[int, float]]:
+        """Number from an already cut chest/back crop."""
         if not legible(crop, min_h=20):
             return []
         (t1, c1), (t2, c2) = (self.impl.recognise(as_text_line(img)) for img in (crop, contrast_boost(crop)))

@@ -32,6 +32,8 @@ class Settings:
     stitch_max_gap_s: float = 2.0  # re-join track fragments separated by at most this
     stitch_radius_m: float = 1.0
     stitch_speed_mps: float = 4.0  # plus this much distance per second of gap
+    slot_number_min_share: float = 0.5  # numbers stage: winning number's share of all reads for a slot
+    slot_number_min_votes: float = 1.0  # ... and its summed confidence
     ocr_min_votes: int = 2
     ocr_min_share: float = 0.5
 
@@ -97,6 +99,16 @@ class Settings:
     floor_margin_m: float = 4.0  # floor contacts further off court than this are discarded
 
     # --- rally logic ---
+    w_serve_flight: float = 1.3  # evidence weights for who served / who won (log-odds-ish)
+    w_serve_first_move: float = 0.8
+    w_server_seen: float = 0.3
+    w_landing: float = 0.8
+    rally_join_gap_s: float = 3.5  # ball activity closer than this belongs to one rally
+    min_dead_s: float = 6.0  # a new rally can't start sooner after the previous one ends
+    whistle_lead_s: float = 10.0  # a rally needs a whistle at most this long before its first activity
+    min_rally_contacts: int = 2
+    min_rally_s: float = 1.5
+    ball_active_frac: float = 0.004  # ball moving this fast (frame heights per frame) = play
     serve_pass_s: float = 1.0  # teammate touch within this after the "serve" = it was a pass, not a serve
     same_player_merge_s: float = 1.5  # toss + serve by the same player collapse to one touch
     rally_gap_s: float = 2.0  # ball unseen this long ends the rally

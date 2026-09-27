@@ -178,9 +178,10 @@ def find_servers(whistles: list[int], positions: pd.DataFrame, fps: float, s: Se
 
 def build_rallies(contacts: list[Contact], ball: np.ndarray, start: int, fps: float,
                   court: Court, s: Settings, whistles: list[int] | None = None,
-                  servers: dict[int, Contact] | None = None, near_team: str | None = None) -> list[Rally]:
+                  servers: dict[int, Contact] | None = None, near_team: str | None = None,
+                  frame_h: int = 1080) -> list[Rally]:
     if whistles:
-        return _whistle_rallies(contacts, ball, start, fps, court, s, sorted(whistles), servers or {}, near_team)
+        return _whistle_rallies(contacts, ball, start, fps, court, s, sorted(whistles), servers or {}, near_team, frame_h)
     return _ball_rallies(contacts, ball, start, fps, court, s, whistles)
 
 
@@ -216,59 +217,166 @@ def _serving_team(first: Contact, second: Contact | None, s: Settings) -> tuple[
     return other(first.team), False  # first touch is the reception: the other team served
 
 
-def _whistle_rallies(contacts, ball, start, fps, court, s, whistles, servers, near_team) -> list[Rally]:
-    """Rallies from the referee: a whistle opens a rally, the next whistle (or a seen floor
-    bounce) closes it. Whistles with no player touch before the next one are not rallies.
-    The server comes from positions at the whistle when visible, else from the first touches."""
-    rallies: list[Rally] = []
-    merge_frames = int(s.same_player_merge_s * fps)
-    ends = whistles[1:] + [start + len(ball) - 1]
-    for w, end in zip(whistles, ends):
-        inside = [c for c in contacts if w < c.frame < end]
-        touches = [c for c in inside if c.kind == "player"]
-        if not touches:
-            continue
-        sv = servers.get(w)
-        by_ball = _serve_direction(ball, start, w, fps, near_team)
-        if sv is not None and by_ball is not None and sv.team != by_ball:
-            sv = None  # positions near the far endline are imprecise; the serve's flight is not
-        if sv is not None:
-            serve = Touch(w, sv.player_id, sv.team, sv.court_xy, "serve")
+def play_windows(contacts: list[Contact], ball: np.ndarray, start: int, fps: float, frame_h: int,
+                 whistles: list[int], s: Settings) -> list[tuple[int, int]]:
+    """Rally windows from ball activity: contacts and fast ball movement closer together than
+    rally_join_gap_s belong to one rally, and a new rally can't start within min_dead_s of the
+    previous one (after a point the next serve takes a while). Activity with no whistle shortly
+    before it (warm-up, timeouts, balls rolled back) is not a rally.
+    Returns (open, end) frames; open is the serve whistle when there is one."""
+    speed = np.hypot(*np.diff(ball, axis=0).T) / frame_h
+    active = start + 1 + np.flatnonzero(np.nan_to_num(speed) >= s.ball_active_frac)
+    touches = np.array([c.frame for c in contacts if c.kind in ("player", "other")])
+    events = np.unique(np.concatenate([active, touches]).astype(int))
+    if len(events) == 0:
+        return []
+    join, dead = int(s.rally_join_gap_s * fps), int(s.min_dead_s * fps)
+    cut = np.flatnonzero(np.diff(events) > join)
+    segs = list(zip(np.concatenate([[events[0]], events[cut + 1]]), np.concatenate([events[cut], [events[-1]]])))
+    merged: list[list[int]] = []
+    for a, b in segs:
+        if merged and a - merged[-1][1] < dead:
+            merged[-1][1] = b
         else:
-            team, seen = _serving_team(touches[0], touches[1] if len(touches) > 1 else None, s)
-            if by_ball is not None and by_ball != team:
-                team, seen = by_ball, touches[0].team == by_ball and seen
-            if seen:
-                c = touches.pop(0)
-                serve = Touch(c.frame, c.player_id, c.team, c.court_xy, "serve", c.style)
-            else:  # serve not seen: the server is known only by team
-                serve = Touch(w, f"{team}-?", team, (-1.0, WIDTH / 2) if team == "A" else (LENGTH + 1.0, WIDTH / 2), "serve")
-        r = Rally(0, serve.team, [serve], w)
-        landing, reason, stop = None, "whistle", end
+            merged.append([a, b])
+    ws = np.array(sorted(whistles))
+    lead = int(s.whistle_lead_s * fps)
+    out = []
+    for a, b in merged:
+        n = int(((touches >= a) & (touches <= b)).sum())
+        if n < s.min_rally_contacts or (b - a) < s.min_rally_s * fps:
+            continue  # a toss or a bounce, not a rally
+        if len(ws):
+            before = ws[(ws >= a - lead) & (ws <= a + int(2 * fps))]
+            if len(before) == 0:
+                continue  # no serve whistle: warm-up / timeout / ball being returned
+            out.append((int(before[0]), int(b + fps // 2)))
+        else:
+            out.append((int(a - fps), int(b + fps // 2)))
+    return out
+
+
+def _serve_flight(ball: np.ndarray, start: int, w: int, fps: float, frame_h: int, near_team: str | None) -> str | None:
+    """Serving team from the serve's flight, for a camera behind one endline (near_team's).
+    The serve is the first long, fast ball flight after the whistle; judged by its net
+    displacement (not its first frames, which follow the arc): up the image = away from the
+    camera = the near team served. Says nothing for a side-on camera (near_team None)."""
+    if near_team is None:
+        return None
+    valid = ~np.isnan(ball[:, 0])
+    i0, i1 = max(0, w - start + int(0.5 * fps)), min(len(ball), w - start + int(9 * fps))
+    d = np.diff(np.concatenate([[0], valid[i0:i1].astype(int), [0]]))
+    for a, b in zip(np.flatnonzero(d == 1) + i0, np.flatnonzero(d == -1) + i0):
+        if b - a < int(0.4 * fps):
+            continue
+        seg = ball[a:b]
+        dist = float(np.hypot(*(seg[-1] - seg[0])))
+        speed = dist / ((b - a) / fps) / frame_h
+        if dist >= 0.12 * frame_h and speed >= 0.25:  # a long, fast flight: the serve, not a toss
+            return near_team if seg[-1, 1] < seg[0, 1] else other(near_team)
+    return None
+
+
+def _decide_servers(serve_ev: list[dict], win_ev: list[dict], switch_prior: float = 0.1) -> list[str]:
+    """Most consistent serving team per rally (Viterbi over A/B): each rally's own serve
+    evidence plus the previous rally's winner evidence (the winner serves next), with a
+    mild prior for side-outs (the receiving team wins most rallies)."""
+    teams = ("A", "B")
+    n = len(serve_ev)
+    if n == 0:
+        return []
+    score = [{t: serve_ev[0].get(t, 0.0) for t in teams}]
+    back: list[dict] = [{}]
+    for k in range(1, n):
+        row, ptr = {}, {}
+        for t in teams:
+            cands = {p: score[k - 1][p] + win_ev[k - 1].get(t, 0.0) + (switch_prior if p != t else 0.0) for p in teams}
+            best = max(cands, key=cands.get)
+            row[t], ptr[t] = cands[best] + serve_ev[k].get(t, 0.0), best
+        score.append(row)
+        back.append(ptr)
+    seq = [max(score[-1], key=score[-1].get)]
+    for k in range(n - 1, 0, -1):
+        seq.append(back[k][seq[-1]])
+    return seq[::-1]
+
+
+def _whistle_rallies(contacts, ball, start, fps, court, s, whistles, servers, near_team, frame_h=1080) -> list[Rally]:
+    """Rallies in activity windows opened by a serve whistle (see play_windows).
+
+    Pass 1 gathers, per window, evidence for who served (the serve's flight; a server seen
+    behind the far endline) and who won (a floor landing that nothing follows). Pass 2 picks
+    the serving team of every rally jointly (winner of one rally = server of the next), then
+    builds the touch sequences and scores."""
+    windows = []
+    for w, end in play_windows(contacts, ball, start, fps, frame_h, whistles, s):
+        inside = [c for c in contacts if w < c.frame < end]
+        if not any(c.kind == "player" for c in inside):
+            continue
+        sev: dict[str, float] = {}
+        flight = _serve_flight(ball, start, w, fps, frame_h, near_team)
+        if flight is not None:
+            sev[flight] = sev.get(flight, 0.0) + s.w_serve_flight
+        else:  # no clean serve trajectory: fall back to the first fast ball movement
+            flight = _serve_direction(ball, start, w, fps, near_team)
+            if flight is not None:
+                sev[flight] = sev.get(flight, 0.0) + s.w_serve_first_move
+        sv = servers.get(w)
+        if sv is not None and (flight is None or sv.team == flight):
+            sev[sv.team] = sev.get(sv.team, 0.0) + s.w_server_seen
+        # a floor bounce ends the rally only if no player plays the ball afterwards
+        landing, stop = None, end
         for c in inside:
-            if c.frame <= serve.frame and serve.player_id == c.player_id:
-                continue
-            if c.kind == "floor":
-                if len(r.touches) == 1 and np.hypot(c.court_xy[0] - serve.court_xy[0], c.court_xy[1] - serve.court_xy[1]) < s.bounce_radius_m:
-                    continue  # server bouncing the ball before serving
-                landing, reason, stop = c.court_xy, "floor", c.frame
+            if c.kind == "floor" and c.court_xy is not None and not any(
+                    x.kind == "player" and c.frame + 0.7 * fps < x.frame < end for x in inside):
+                landing, stop = c.court_xy, c.frame
                 break
-            if c.kind != "player" or c.frame < serve.frame:
-                continue
+        wev: dict[str, float] = {}
+        if landing is not None and in_bounds(*landing, s.line_tolerance_m):
+            wev[other(side_of(landing[0]))] = s.w_landing
+        windows.append((w, stop, inside, sev, wev, landing))
+
+    servers_seq = _decide_servers([x[3] for x in windows], [x[4] for x in windows])
+    merge_frames = int(s.same_player_merge_s * fps)
+    rallies: list[Rally] = []
+    for (w, stop, inside, sev, wev, landing), team in zip(windows, servers_seq):
+        touches = [c for c in inside if c.kind == "player" and c.frame < stop]
+        first = touches[0] if touches else None
+        endline = first is not None and first.team == team and (
+            (team == "A" and first.court_xy[0] <= s.serve_zone_m) or (team == "B" and first.court_xy[0] >= LENGTH - s.serve_zone_m))
+        if endline:
+            touches.pop(0)
+            serve = Touch(first.frame, first.player_id, team, first.court_xy, "serve", first.style)
+        else:  # serve not seen (e.g. server out of frame): known only by team
+            serve = Touch(w, f"{team}-?", team, (-1.0, WIDTH / 2) if team == "A" else (LENGTH + 1.0, WIDTH / 2), "serve")
+        r = Rally(0, team, [serve], w)
+        for c in touches:
             last = r.touches[-1]
-            if c.player_id == last.player_id and (len(r.touches) == 1 or c.frame - last.frame <= merge_frames):
-                last.frame = c.frame  # toss + hit, or the same player twice: one touch
+            if c.player_id == last.player_id and c.frame - last.frame <= merge_frames:
+                last.frame = c.frame  # the same player twice in a row: one touch
             else:
                 r.touches.append(Touch(c.frame, c.player_id, c.team, c.court_xy, style=c.style))
-        if landing is None and len(r.touches) > 1:
-            landing = _estimate_lost_landing(ball, r.touches[-1].frame, start, court)
-        r.end_frame, r.end_reason, r.landing_xy = stop, reason, landing
+        r.end_frame, r.end_reason, r.landing_xy = stop, "floor" if landing is not None else "whistle", landing
         rallies.append(r)
+
     for i, r in enumerate(rallies, 1):
         r.rally_id = i
         label_actions(r, s)
-        score_rally(r, s)
-    infer_winners_from_next_serve(rallies, fps)
+    for k, r in enumerate(rallies):
+        nxt = rallies[k + 1] if k + 1 < len(rallies) else None
+        if nxt is not None and (nxt.start_frame - r.end_frame) <= 120 * fps:
+            r.winner = nxt.serving_team  # decided jointly above
+            r.note = "winner = next server"
+        elif windows[k][4]:
+            r.winner = max(windows[k][4], key=windows[k][4].get)
+            r.note = "winner from landing"
+        else:
+            r.note = "outcome unknown"
+            continue
+        if len({t.team for t in r.touches}) == 2:  # only credit players when both teams' play was seen
+            note = r.note
+            credit_rally(r)
+            r.note = f"{r.note} ({note})" if r.note != note else note
     return rallies
 
 

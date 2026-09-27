@@ -10,8 +10,8 @@ from .settings import Settings
 
 
 def build_players(dets: pd.DataFrame, ocr: pd.DataFrame, court: Court, fps: float, s: Settings,
-                  app: Appearance | None = None, roster: dict[str, str] | None = None
-                  ) -> tuple[pd.DataFrame, pd.DataFrame]:
+                  app: Appearance | None = None, roster: dict[str, str] | None = None,
+                  slot_numbers: dict[str, int] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Returns (per-frame player rows, per-tracklet decisions).
 
     Rows: frame, track_id, box, cx/cy (court metres of the feet), team, slot, number, player_id.
@@ -24,7 +24,7 @@ def build_players(dets: pd.DataFrame, ocr: pd.DataFrame, court: Court, fps: floa
     cxy = court.to_court(foot)
     df = dets.assign(cx=cxy[:, 0], cy=cxy[:, 1])
     df = flag_hidden_feet(df, court, s)
-    return resolve_identities(df, app, ocr, fps, s, roster)
+    return resolve_identities(df, app, ocr, fps, s, roster, slot_numbers)
 
 
 def _bottom_hidden(df: pd.DataFrame) -> np.ndarray:

@@ -149,6 +149,21 @@ def stage_ball(args, set_id: str):
     detect_ball(game.video_for(set_id), sp.work / "balls_vballnet.csv", meta["start"], meta["end"])
 
 
+def stage_numbers(args, set_id: str):
+    import pandas as pd
+
+    from .numbers import read_numbers
+
+    game, sp, cfg, court, s = _set_context(args, set_id)
+    if not (sp.work / "player_tracks.csv").exists():
+        stage_analyze(args, set_id, quiet=True)
+    rosters = game.load().get("rosters")  # optional {"A": [1, 4, 7, ...], "B": [...]}: valid shirt numbers
+    out = read_numbers(game.video_for(set_id), pd.read_csv(sp.work / "player_tracks.csv"),
+                       pd.read_csv(sp.work / "detections.csv"), rosters, s.ocr_backend)
+    out.to_csv(sp.work / "numbers.csv", index=False)
+    print(f"[{set_id}] slot numbers:\n{out.drop(columns='reads').to_string(index=False)}")
+
+
 def stage_analyze(args, set_id: str, quiet: bool = False):
     from .analyze import analyze, save, summary
 
@@ -370,6 +385,7 @@ def main(argv=None):
     detect_opts(d)
     stage_parser("ball", "stage 1b: VballNet ball detection (adds to YOLO's ball candidates)", per_set(stage_ball))
     stage_parser("analyze", "stage 2: identity, rallies, stats (seconds)", per_set(stage_analyze))
+    stage_parser("numbers", "read jersey numbers per player slot from its best views", per_set(stage_numbers))
     po = stage_parser("pose", "stage 3: body keypoints around contacts", per_set(stage_pose))
     po.add_argument("--device", default="cpu")
     r = stage_parser("render", "stage 4: bird's-eye video", per_set(stage_render))

@@ -46,8 +46,13 @@ def analyze(sp: SetPaths, court: Court, s: Settings) -> Analysis:
         balls = pd.concat([balls, pd.read_csv(cache / "balls_vballnet.csv")], ignore_index=True)
     ocr = pd.read_csv(cache / "ocr.csv")
 
+    slot_numbers = {}
+    if (cache / "numbers.csv").exists():  # per-slot readings from `theia numbers`, when confident
+        n = pd.read_csv(cache / "numbers.csv")
+        n = n[(n.share >= s.slot_number_min_share) & (n.votes >= s.slot_number_min_votes)]
+        slot_numbers = dict(zip(n.slot, n.number.astype(int)))
     players, tracklets = build_players(dets, ocr, court, fps, s, Appearance.load(cache / "appearance.npz"),
-                                       load_roster(sp.roster))
+                                       load_roster(sp.roster), slot_numbers)
     positions = smooth_tracks(players, court, fps, s) if not players.empty else pd.DataFrame(
         columns=["frame", "player_id", "sx", "sy", "vx", "vy", "airborne", "interpolated"])
     if not players.empty:  # touch locations and team side use the smoothed positions
@@ -61,7 +66,7 @@ def analyze(sp: SetPaths, court: Court, s: Settings) -> Analysis:
     contacts = detect_contacts(ball, start, fps, H, players, court, s, load_pose(cache / "pose.csv"))
     whistles = _whistles(meta, cache, s)
     servers = find_servers(whistles, positions, fps, s) if len(positions) else {}
-    rallies = build_rallies(contacts, ball, start, fps, court, s, whistles, servers, near_team(court))
+    rallies = build_rallies(contacts, ball, start, fps, court, s, whistles, servers, near_team(court), H)
     ball_xyz = _ball_3d(ball, start, rallies, court, fps, s)
     return Analysis(meta, court, players, positions, tracklets, ball, ball_xyz, whistles, contacts, rallies,
                     player_stats(rallies))

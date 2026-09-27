@@ -424,7 +424,8 @@ def load_roster(path: str | Path) -> dict[str, str]:
 
 
 def resolve_identities(df: pd.DataFrame, app: Appearance | None, ocr: pd.DataFrame, fps: float,
-                       s: Settings, roster: dict[str, str] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+                       s: Settings, roster: dict[str, str] | None = None,
+                       read_numbers: dict[str, int] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """df: detections with cx, cy. Returns (player rows with team/slot/number/player_id,
     tracklet table with the decision for every raw track)."""
     df = split_at_net(df, fps)
@@ -462,6 +463,10 @@ def resolve_identities(df: pd.DataFrame, app: Appearance | None, ocr: pd.DataFra
     t.loc[slotted.index, "number"] = slotted.slot.map(slot_numbers)
 
     roster = roster or {}
+    read_numbers = read_numbers or {}
+    # names: hand-written roster > per-slot reading (numbers stage) > on-the-fly OCR votes
+    t.loc[t.slot.isin(list(read_numbers)), "number"] = t.slot.map(read_numbers)
+
     def pid(row) -> str:
         if row.slot in roster:
             return f"{row.team}#{roster[row.slot]}"
