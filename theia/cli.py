@@ -1,7 +1,8 @@
 """theia: volleyball video -> player/ball tracking, bird's-eye map, box score.
 
 Work is organised per game, split into sets (any independently processable piece:
-a set, a half, one camera position). Data lives in data/games/<game>/, models in models/.
+a set, a half, one camera position). You edit input/<game>/, results land in
+output/<game>/, machine data in work/, models in models/.
 
   theia game new 2026-09-27_club --video ~/Downloads/GX013416.MP4 --team-a Us --team-b Them
   theia calibrate 2026-09-27_club --name court1 --frame 5:00     # once per camera position
@@ -70,10 +71,11 @@ def _settings(game: Game, override: str | None) -> Settings:
 
 def _set_context(args, set_id: str):
     game = Game.open(args.game)
+    try:
+        cfg = game.set_config(set_id)
+    except KeyError as e:
+        raise SystemExit(str(e))
     sp = game.set(set_id)
-    if not sp.config.exists():
-        raise SystemExit(f"no set {set_id!r} in {game.id}; add it with `theia set add`")
-    cfg = sp.load()
     return game, sp, cfg, Court.load(game.calib(cfg["court"])), _settings(game, args.settings)
 
 
@@ -97,10 +99,10 @@ def cmd_game_show(args):
     cfg = g.load()
     print(f"{g.id}: {cfg['video']}\nteams: A = {cfg['teams']['A']}, B = {cfg['teams']['B']}")
     for sid, sc in cfg.get("sets", {}).items():
-        root = g.set(sid).root
-        stages = (("detect", "cache/meta.json"), ("pose", "cache/pose.csv"),
-                  ("analyze", "analysis/stats.csv"), ("render", "renders/birdseye.mp4"))
-        done = [name for name, f in stages if (root / f).exists()]
+        sp = g.set(sid)
+        stages = (("detect", sp.work / "meta.json"), ("pose", sp.work / "pose.csv"),
+                  ("analyze", sp.out("stats.csv")), ("render", sp.out("birdseye.mp4")))
+        done = [name for name, f in stages if f.exists()]
         print(f"  {sid}: court {sc['court']}, frames {sc['start']}-{sc['end'] or 'end'}  done: {', '.join(done) or '-'}")
 
 
@@ -118,7 +120,7 @@ def cmd_calibrate(args):
 def cmd_set_add(args):
     g = Game.open(args.game)
     sp = g.add_set(args.set, args.court, _to_frame(args.start, g.video) or 0, _to_frame(args.end, g.video))
-    print(f"added {sp.root}")
+    print(f"added set {sp.id} to {g.config}")
 
 
 # ---------------------------------------------------------------- stages (per set)
@@ -127,7 +129,7 @@ def stage_detect(args, set_id: str):
     from .detect import detect_video
 
     game, sp, cfg, court, s = _set_context(args, set_id)
-    detect_video(game.video, sp.cache, s, start=cfg["start"], end=cfg["end"], ocr=not args.no_ocr,
+    detect_video(game.video, sp.work, s, start=cfg["start"], end=cfg["end"], ocr=not args.no_ocr,
                  ball_weights=args.ball_weights, device=args.device, court=court)
 
 
@@ -136,7 +138,7 @@ def stage_analyze(args, set_id: str, quiet: bool = False):
 
     game, sp, cfg, court, s = _set_context(args, set_id)
     a = analyze(sp, court, s)
-    save(a, sp.analysis)
+    save(a, sp)
     if not quiet:
         print(f"[{set_id}]\n{summary(a)}")
         print(a.stats.to_string(index=False))
@@ -149,12 +151,12 @@ def stage_pose(args, set_id: str):
     from .pose import contact_frames, run_pose
 
     game, sp, cfg, court, s = _set_context(args, set_id)
-    contacts_csv = sp.analysis / "contacts.csv"
+    contacts_csv = sp.work / "contacts.csv"
     if not contacts_csv.exists():
         stage_analyze(args, set_id, quiet=True)
-    fps = json.loads((sp.cache / "meta.json").read_text())["fps"]
+    fps = json.loads((sp.work / "meta.json").read_text())["fps"]
     frames = contact_frames(pd.read_csv(contacts_csv), fps, s)
-    run_pose(game.video, sp.cache, frames, pd.read_csv(sp.cache / "detections.csv"), s, args.device)
+    run_pose(game.video, sp.work, frames, pd.read_csv(sp.work / "detections.csv"), s, args.device)
 
 
 def stage_render(args, set_id: str, a=None):
@@ -163,7 +165,7 @@ def stage_render(args, set_id: str, a=None):
     game, sp, *_ = _set_context(args, set_id)
     if a is None:
         a = stage_analyze(args, set_id, quiet=True)
-    path = render(game.video, a, sp.renders / "birdseye.mp4", side_by_side=not args.map_only)
+    path = render(game.video, a, sp.out("birdseye.mp4"), side_by_side=not args.map_only)
     print(f"[{set_id}] wrote {path}")
 
 
@@ -216,7 +218,8 @@ def cmd_roster(args):
     game = Game.open(args.game)
     for sid in _sets(args):
         a = stage_analyze(args, sid, quiet=True)
-        sheet, js = make_roster(game.video, a, game.set(sid).root)
+        sp = game.set(sid)
+        sheet, js = make_roster(game.video, a, sp.out("roster.png"), sp.roster)
         print(f"[{sid}] open {sheet}, write each slot's jersey number (or a name) into {js}, then `theia analyze`")
 
 
@@ -227,17 +230,17 @@ def cmd_merge(args):
 
     game = Game.open(args.game)
     cfg = game.load()
-    sets = [sid for sid in game.sets() if (game.set(sid).root / "analysis" / "stats.csv").exists()]
+    sets = [sid for sid in game.sets() if game.set(sid).out("stats.csv").exists()]
     if not sets:
         raise SystemExit("no analysed sets to merge")
-    stats = merge_stats([pd.read_csv(game.set(sid).analysis / "stats.csv") for sid in sets])
+    stats = merge_stats([pd.read_csv(game.set(sid).out("stats.csv")) for sid in sets])
     stats["team_name"] = stats.team.map(cfg["teams"])
-    rallies = pd.concat([pd.read_csv(game.set(sid).analysis / "rallies.csv").assign(set=sid) for sid in sets],
+    rallies = pd.concat([pd.read_csv(game.set(sid).out("rallies.csv")).assign(set=sid) for sid in sets],
                         ignore_index=True)
-    out = game.match
-    stats.to_csv(out / "stats.csv", index=False)
-    rallies.to_csv(out / "rallies.csv", index=False)
-    with pd.ExcelWriter(out / "stats.xlsx") as xl:
+    out = game.output
+    stats.to_csv(out / "match_stats.csv", index=False)
+    rallies.to_csv(out / "match_rallies.csv", index=False)
+    with pd.ExcelWriter(out / "match_stats.xlsx") as xl:
         stats.to_excel(xl, sheet_name="players", index=False)
         rallies.to_excel(xl, sheet_name="rallies", index=False)
     print(f"merged {', '.join(sets)} -> {out}")

@@ -11,7 +11,7 @@ Takes a volleyball video from a fixed camera and produces:
 ```bash
 uv venv && uv pip install -e '.[dev]'
 
-# 1. register the game (the video stays where it is; data/ gets a link to it)
+# 1. register the game (the video stays where it is)
 theia game new 2026-09-27_club --video ~/Downloads/GX013416.MP4 --team-a Us --team-b Them
 
 # 2. calibrate each camera position (click the half nearest the camera as side A)
@@ -27,11 +27,11 @@ theia run 2026-09-27_club --device intel:cpu
 theia game show 2026-09-27_club                  # which stages are done per set
 
 # 5. optional: name players by hand, then re-analyse (seconds)
-theia roster 2026-09-27_club set1                # fill data/games/.../sets/set1/roster.json
+theia roster 2026-09-27_club set1                # look at output/<game>/set1_roster.png, fill input/<game>/set1_roster.json
 theia analyze 2026-09-27_club set1
 
 # 6. one stat sheet for the match
-theia merge 2026-09-27_club                      # data/games/.../match/stats.xlsx
+theia merge 2026-09-27_club                      # output/<game>/match_stats.xlsx
 ```
 
 Try a short range first (`theia set add ... trial --court court1 --start 5:00 --end 6:00`).
@@ -39,25 +39,20 @@ Try a short range first (`theia set add ... trial --court court1 --start 5:00 --
 ## Layout
 
 ```
-theia/            package            tests/     synthetic tests
-models/           weights, OpenVINO exports, torch-hub / EasyOCR caches    (git-ignored)
-data/games/<game>/                                                           (git-ignored)
-    game.json                video path, team names, sets, settings overrides
-    source/                  link to the original video
-    calib/court1.json|png    one calibration per camera position
-    sets/<set>/
-        set.json             time range + calibration
-        cache/               expensive: detections, balls, ocr, appearance, pose, whistles
-        analysis/            cheap, re-computable: player tracks/positions, tracklets, ball, contacts,
-                             touches, rallies, stats.csv / stats.xlsx
-        renders/birdseye.mp4
-        roster.json|png      hand-made player names for this set
-        run.log              when run with --jobs
-    match/                   stats merged over all sets
+theia/  tests/          code
+input/<game>/           what you create or edit
+    game.json           video path, team names, sets (time range + calibration), setting overrides
+    court1.json|png     one calibration per camera position (+ overlay to check it)
+    set1_roster.json    hand-written player names for a set (optional)
+output/<game>/          what you look at
+    set1_birdseye.mp4   set1_stats.xlsx   set1_stats.csv   set1_rallies.csv   set1_touches.csv
+    set1_roster.png     match_stats.xlsx  match_stats.csv  match_rallies.csv
+work/<game>/<set>/      machine data (detections, tracks, pose, whistles, run.log); the slow part lives here
+models/                 weights, OpenVINO exports, downloaded model caches
 ```
 
-Sets are independent (they share only the read-only video and calibrations), so they can be
-processed in parallel or on different machines. `THEIA_DATA` / `THEIA_MODELS` move the roots.
+All four data folders are git-ignored. `THEIA_HOME` moves them. Sets share only the read-only
+video and calibrations, so they can be processed in parallel (`theia run <game> --jobs N`).
 Game-wide setting overrides go into `game.json` under `"settings"`; `--settings file.json` overrides per run.
 
 ## How it works

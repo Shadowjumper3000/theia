@@ -36,8 +36,8 @@ class Analysis:
 
 
 def analyze(sp: SetPaths, court: Court, s: Settings) -> Analysis:
-    """Reads the set's cache/ (and its hand-made roster.json); writes nothing (see save)."""
-    cache = sp.cache
+    """Reads the set's work/ data (and its hand-made roster); writes nothing (see save)."""
+    cache = sp.work
     meta = json.loads((cache / "meta.json").read_text())
     fps, start, end, H = meta["fps"], meta["start"], meta["end"], meta["height"]
     dets = pd.read_csv(cache / "detections.csv")
@@ -100,8 +100,9 @@ def _ball_3d(ball: np.ndarray, start: int, rallies: list[Rally], court: Court, f
     return out
 
 
-def save(a: Analysis, out_dir: str | Path) -> None:
-    out_dir = Path(out_dir)
+def save(a: Analysis, sp: SetPaths) -> None:
+    """Machine data to work/<game>/<set>/, human-facing tables to output/<game>/<set>_*."""
+    work = sp.work
     fps = a.meta["fps"]
     frames = np.arange(a.meta["start"], a.meta["end"])
     ball_df = pd.DataFrame({"frame": frames, "x": a.ball[:, 0], "y": a.ball[:, 1],
@@ -110,15 +111,15 @@ def save(a: Analysis, out_dir: str | Path) -> None:
     contacts = pd.DataFrame([asdict(c) for c in a.contacts])
     tracklets = a.tracklets.drop(columns=["emb", "color"], errors="ignore")
 
-    a.players.to_csv(out_dir / "player_tracks.csv", index=False)
-    a.positions.to_csv(out_dir / "player_positions.csv", index=False)
-    tracklets.to_csv(out_dir / "tracklets.csv")
-    ball_df.to_csv(out_dir / "ball_track.csv", index=False)
-    contacts.to_csv(out_dir / "contacts.csv", index=False)
-    touches.to_csv(out_dir / "touches.csv", index=False)
-    rallies.to_csv(out_dir / "rallies.csv", index=False)
-    a.stats.to_csv(out_dir / "stats.csv", index=False)
-    with pd.ExcelWriter(out_dir / "stats.xlsx") as xl:
+    a.players.to_csv(work / "player_tracks.csv", index=False)
+    a.positions.to_csv(work / "player_positions.csv", index=False)
+    tracklets.to_csv(work / "tracklets.csv")
+    ball_df.to_csv(work / "ball_track.csv", index=False)
+    contacts.to_csv(work / "contacts.csv", index=False)
+    touches.to_csv(sp.out("touches.csv"), index=False)
+    rallies.to_csv(sp.out("rallies.csv"), index=False)
+    a.stats.to_csv(sp.out("stats.csv"), index=False)
+    with pd.ExcelWriter(sp.out("stats.xlsx")) as xl:
         a.stats.to_excel(xl, sheet_name="players", index=False)
         rallies.to_excel(xl, sheet_name="rallies", index=False)
         touches.to_excel(xl, sheet_name="touches", index=False)

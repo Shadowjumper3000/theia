@@ -1,21 +1,17 @@
-"""Where everything lives.
+"""Where everything lives. Four clearly separated top-level folders:
 
-    models/                           weights, OpenVINO exports, hub caches (never committed)
-    data/games/<game>/                one match (never committed)
-        game.json                     source video, team names, sets, settings overrides
-        source/                       link to the original video
-        calib/<court>.json|.png       one calibration per camera position
-        sets/<set>/                   one independently processable piece (set / half / camera position)
-            set.json                  start, end, which calibration
-            cache/                    expensive stage outputs: detections, balls, ocr, appearance, pose, whistles
-            analysis/                 cheap, re-computable: tracks, rallies, touches, stats
-            renders/                  birdseye.mp4
-            roster.json, roster.png   hand-labelled player names for this set
-            run.log
-        match/                        stats merged over all sets
+    input/<game>/                 what you create or edit
+        game.json                 video path, team names, sets (time range + calibration), setting overrides
+        court1.json, court1.png   one calibration per camera position (+ overlay to check it)
+        set1_roster.json          hand-written player names for a set (optional)
+    work/<game>/<set>/            machine data: detections, tracks, pose, whistles, ... (the slow part lives here)
+    output/<game>/                what you look at
+        set1_birdseye.mp4, set1_stats.xlsx, set1_stats.csv, set1_rallies.csv, set1_touches.csv, set1_roster.png
+        match_stats.xlsx, match_stats.csv, match_rallies.csv
+    models/                       weights, OpenVINO exports, downloaded model caches
 
-Roots default to ./data and ./models and can be moved with THEIA_DATA / THEIA_MODELS.
-Sets share nothing but the read-only video and calibration, so they can run in parallel.
+All four are git-ignored and sit under THEIA_HOME (default: the current directory).
+Sets share nothing but the read-only video and calibrations, so they can run in parallel.
 """
 from __future__ import annotations
 
@@ -26,14 +22,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-def data_root() -> Path:
-    return Path(os.environ.get("THEIA_DATA", "data")).resolve()
+def home() -> Path:
+    return Path(os.environ.get("THEIA_HOME", ".")).resolve()
+
+
+def _dir(p: Path) -> Path:
+    p.mkdir(parents=True, exist_ok=True)
+    return p
 
 
 def models_root() -> Path:
-    p = Path(os.environ.get("THEIA_MODELS", "models")).resolve()
-    p.mkdir(parents=True, exist_ok=True)
-    return p
+    return _dir(home() / "models")
 
 
 def model_path(name: str) -> str:
@@ -52,86 +51,67 @@ def _check_id(kind: str, value: str) -> str:
 
 @dataclass
 class SetPaths:
-    root: Path
+    game: str
+    id: str
 
     @property
-    def id(self) -> str:
-        return self.root.name
+    def work(self) -> Path:
+        """Machine data of this set (detections, tracks, pose, whistles, run.log)."""
+        return _dir(home() / "work" / self.game / self.id)
 
-    @property
-    def config(self) -> Path:
-        return self.root / "set.json"
-
-    @property
-    def cache(self) -> Path:
-        return self._dir("cache")
-
-    @property
-    def analysis(self) -> Path:
-        return self._dir("analysis")
-
-    @property
-    def renders(self) -> Path:
-        return self._dir("renders")
+    def out(self, name: str) -> Path:
+        """A human-facing result: output/<game>/<set>_<name>."""
+        return _dir(home() / "output" / self.game) / f"{self.id}_{name}"
 
     @property
     def roster(self) -> Path:
-        return self.root / "roster.json"
+        return home() / "input" / self.game / f"{self.id}_roster.json"
 
     @property
     def log(self) -> Path:
-        return self.root / "run.log"
-
-    def _dir(self, name: str) -> Path:
-        p = self.root / name
-        p.mkdir(parents=True, exist_ok=True)
-        return p
-
-    def load(self) -> dict:
-        return json.loads(self.config.read_text())
+        return self.work / "run.log"
 
 
 @dataclass
 class Game:
-    root: Path
+    id: str
+
+    @property
+    def root(self) -> Path:
+        return home() / "input" / self.id
+
+    @property
+    def config(self) -> Path:
+        return self.root / "game.json"
+
+    @property
+    def output(self) -> Path:
+        return _dir(home() / "output" / self.id)
 
     @classmethod
     def open(cls, game_id: str) -> "Game":
-        g = cls(data_root() / "games" / _check_id("game", game_id))
+        g = cls(_check_id("game", game_id))
         if not g.config.exists():
             raise FileNotFoundError(f"no game {game_id!r} (expected {g.config}); create it with `theia game new`")
         return g
 
     @classmethod
     def create(cls, game_id: str, video: str | Path, team_a: str = "A", team_b: str = "B") -> "Game":
-        g = cls(data_root() / "games" / _check_id("game", game_id))
+        g = cls(_check_id("game", game_id))
         video = Path(video).expanduser().resolve()
         if not video.exists():
             raise FileNotFoundError(video)
-        (g.root / "source").mkdir(parents=True, exist_ok=True)
-        link = g.root / "source" / video.name
-        if not link.exists():
-            link.symlink_to(video)
         cfg = {"id": g.id, "video": str(video), "teams": {"A": team_a, "B": team_b}, "sets": {}, "settings": {}}
-        if g.config.exists():  # keep sets/settings when re-creating
-            old = json.loads(g.config.read_text())
-            cfg = {**old, "video": str(video), "teams": {"A": team_a, "B": team_b}}
+        if g.config.exists():  # keep sets / settings when re-creating
+            cfg = {**g.load(), "video": str(video), "teams": {"A": team_a, "B": team_b}}
         g.save(cfg)
         return g
-
-    @property
-    def id(self) -> str:
-        return self.root.name
-
-    @property
-    def config(self) -> Path:
-        return self.root / "game.json"
 
     def load(self) -> dict:
         return json.loads(self.config.read_text())
 
     def save(self, cfg: dict) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
+        _dir(self.root)
         self.config.write_text(json.dumps(cfg, indent=2))
 
     @property
@@ -139,29 +119,24 @@ class Game:
         return self.load()["video"]
 
     def calib(self, name: str) -> Path:
-        d = self.root / "calib"
-        d.mkdir(parents=True, exist_ok=True)
-        return d / f"{_check_id('calibration', name)}.json"
+        return _dir(self.root) / f"{_check_id('calibration', name)}.json"
 
     def set(self, set_id: str) -> SetPaths:
-        return SetPaths(self.root / "sets" / _check_id("set", set_id))
+        return SetPaths(self.id, _check_id("set", set_id))
+
+    def set_config(self, set_id: str) -> dict:
+        sets = self.load().get("sets", {})
+        if set_id not in sets:
+            raise KeyError(f"no set {set_id!r} in {self.id}; add it with `theia set add`")
+        return sets[set_id]
 
     def add_set(self, set_id: str, court: str, start: int, end: int | None) -> SetPaths:
         if not self.calib(court).exists():
             raise FileNotFoundError(f"calibration {court!r} missing; run `theia calibrate {self.id} --name {court}`")
-        sp = self.set(set_id)
-        sp.root.mkdir(parents=True, exist_ok=True)
-        sp.config.write_text(json.dumps({"court": court, "start": start, "end": end}, indent=2))
         cfg = self.load()
-        cfg["sets"][set_id] = {"court": court, "start": start, "end": end}
+        cfg["sets"][_check_id("set", set_id)] = {"court": court, "start": start, "end": end}
         self.save(cfg)
-        return sp
+        return self.set(set_id)
 
     def sets(self) -> list[str]:
         return list(self.load().get("sets", {}))
-
-    @property
-    def match(self) -> Path:
-        p = self.root / "match"
-        p.mkdir(parents=True, exist_ok=True)
-        return p

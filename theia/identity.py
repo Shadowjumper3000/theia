@@ -275,7 +275,7 @@ def _assign_lanes(ct: pd.DataFrame, cnum: np.ndarray, fps: float, s: Settings) -
         if gap > s.smooth_max_gap_s:
             return 0.5  # long absence (left the frame / hidden): position says little
         rel = np.hypot(x1[a] - x0[b], y1[a] - y0[b]) / (1.0 + s.stitch_speed_mps * gap)
-        return rel if rel <= 1.5 else 3.0
+        return rel if rel <= 1.5 else np.inf  # a teleport means a different person
 
     ivals = ct.ivals.to_list()
     tol = int(0.5 * fps)  # tracker hand-overs and duplicate boxes overlap briefly

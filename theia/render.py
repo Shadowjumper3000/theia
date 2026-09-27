@@ -64,6 +64,27 @@ def _timeline(a: Analysis):
     return captions, score_at
 
 
+def interpolated_boxes(players, max_gap: int):
+    """Per-player boxes for every frame, linearly bridged over gaps up to max_gap frames
+    (dead time is only sampled every few frames; detections also drop out briefly).
+    Without this, boxes flash on and off."""
+    import pandas as pd
+
+    parts = []
+    for pid, g in players.groupby("player_id"):
+        g = g.sort_values("frame").drop_duplicates("frame").set_index("frame")
+        full = np.arange(g.index.min(), g.index.max() + 1)
+        r = g[["x1", "y1", "x2", "y2"]].reindex(full)
+        measured = r.x1.notna()
+        r = r.interpolate(limit_area="inside")
+        run = (measured != measured.shift()).cumsum()  # ids of runs of measured / missing frames
+        long_gap = (~measured) & (run.map(run.value_counts()) > max_gap)
+        r[long_gap] = np.nan
+        r = r.assign(player_id=pid, team=g.team.iloc[0], measured=measured.to_numpy()).dropna()
+        parts.append(r.rename_axis("frame").reset_index())
+    return pd.concat(parts, ignore_index=True) if parts else players.iloc[:0]
+
+
 def _label(number, slot: str) -> str:
     if number == number and number is not None:  # not NaN
         return str(int(number))
@@ -75,7 +96,8 @@ def render(video: str | Path, a: Analysis, out_path: str | Path, side_by_side: b
     cap = cv2.VideoCapture(str(video))
     cap.set(cv2.CAP_PROP_POS_FRAMES, start)
     base = court_base()
-    boxes = {f: g for f, g in a.players.groupby("frame")} if not a.players.empty else {}
+    gap = int(1.5 * fps)
+    boxes = {f: g for f, g in interpolated_boxes(a.players, gap).groupby("frame")} if not a.players.empty else {}
     dots = {f: g for f, g in a.positions.groupby("frame")} if not a.positions.empty else {}
     slot_of = a.players.drop_duplicates("player_id").set_index("player_id").slot.to_dict() if not a.players.empty else {}
     ball_est = ball_map_estimate(a)
@@ -107,7 +129,7 @@ def render(video: str | Path, a: Analysis, out_path: str | Path, side_by_side: b
             for r in rows.itertuples():
                 q = to_map(r.sx, r.sy)
                 color = TEAM_BGR.get(r.team, (200, 200, 200))
-                cv2.circle(m, q, 11, color, -1 if not r.interpolated else 2, cv2.LINE_AA)
+                cv2.circle(m, q, 11, color, -1, cv2.LINE_AA)
                 cv2.circle(m, q, 11, (255, 255, 255), 2 if r.airborne else 1, cv2.LINE_AA)
                 label = _label(r.number, slot_of.get(r.player_id, ""))
                 cv2.putText(m, label, (q[0] - 5 * len(label), q[1] + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
@@ -115,7 +137,7 @@ def render(video: str | Path, a: Analysis, out_path: str | Path, side_by_side: b
         if side_by_side and f in boxes:
             for r in boxes[f].itertuples():
                 x1, y1, x2, y2 = map(int, (r.x1, r.y1, r.x2, r.y2))
-                cv2.rectangle(frame, (x1, y1), (x2, y2), TEAM_BGR[r.team], 2)
+                cv2.rectangle(frame, (x1, y1), (x2, y2), TEAM_BGR[r.team], 2 if r.measured else 1)
                 cv2.putText(frame, r.player_id, (x1, y1 - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, TEAM_BGR[r.team], 2)
 
         # ball: 3-D flight fit (floor shadow + height) or, failing that, touch-to-touch estimate

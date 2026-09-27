@@ -28,8 +28,7 @@ def _samples(rows, k: int = 4):
     return picked
 
 
-def make_roster(video: str | Path, a: Analysis, out_dir: str | Path) -> tuple[Path, Path]:
-    out_dir = Path(out_dir)
+def make_roster(video: str | Path, a: Analysis, sheet_path: Path, json_path: Path) -> tuple[Path, Path]:
     slots = a.players.groupby("slot")
     wanted = {name: _samples(g) for name, g in slots}
     frames = sorted({p.frame for ps in wanted.values() for p in ps})
@@ -59,10 +58,8 @@ def make_roster(video: str | Path, a: Analysis, out_dir: str | Path) -> tuple[Pa
         cv2.putText(label, f"ocr: {int(num.iloc[0])}" if len(num) else "ocr: ?", (10, 125),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.55, (180, 180, 180), 1)
         lines.append(np.hstack([label, *cells]))
-    sheet_path = out_dir / "roster.png"
     cv2.imwrite(str(sheet_path), np.vstack(lines) if lines else np.zeros((10, 10, 3), np.uint8))
 
-    json_path = out_dir / "roster.json"
     current = json.loads(json_path.read_text()) if json_path.exists() else {}
     template = {name: current.get(name) for name in sorted(wanted)}
     json_path.write_text(json.dumps(template, indent=2))

@@ -117,6 +117,8 @@ def _smooth_segment(raw: pd.DataFrame, pid: str, court: Court, dt: float, fps: f
     airborne_out = np.zeros(n, dtype=bool)
 
     x = P = None
+    rejects = 0
+    m = s.play_area_margin_m
     for i, f in enumerate(frames_full):
         ridx = by_frame.get(int(f))
         if i == 0:
@@ -146,11 +148,20 @@ def _smooth_segment(raw: pd.DataFrame, pid: str, court: Court, dt: float, fps: f
                 innov = z - H @ x_pred
                 Sc = H @ P_pred @ H.T + R
                 d2 = float(innov @ np.linalg.solve(Sc, innov))
-                if d2 <= _GATE:
+                plausible = -m <= row.cx <= 18 + m and -m <= row.cy <= 9 + m
+                if plausible and d2 <= _GATE:
                     K = P_pred @ H.T @ np.linalg.inv(Sc)
                     x = x_pred + K @ innov
                     P = (I4 - K @ H) @ P_pred
                     accepted[i] = True
+                    rejects = 0
+                elif plausible:
+                    rejects += 1
+                    if rejects >= 8:  # the filter lost the player (or the lane switched person): restart here
+                        x = np.array([row.cx, row.cy, 0.0, 0.0])
+                        P = np.diag([1.0, 1.0, 4.0, 4.0])
+                        accepted[i] = True
+                        rejects = 0
 
         filtered_x[i], filtered_P[i] = x, P
 

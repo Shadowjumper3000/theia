@@ -11,7 +11,10 @@ models/
 *.onnx
 *_openvino_model/
 
-# game data: videos, calibrations, caches, analysis, renders -> data/ (never committed)
+# game data: input/ (calibrations, rosters), work/ (machine data), output/ (results) - never committed
+input/
+work/
+output/
 data/
 *.mp4
 *.MP4

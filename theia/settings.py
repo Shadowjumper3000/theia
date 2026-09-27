@@ -48,6 +48,10 @@ class Settings:
     seated_aspect: float = 1.6  # box height/width below this looks seated (spectators)
     side_confidence: float = 0.8  # share of frames on one side of the net to trust side over jersey colour
 
+    person_height_m: float = 1.85  # volleyball players are tall; used to place players whose feet are hidden
+    hidden_feet_ratio: float = 0.8  # box shorter than this share of a standing person + bottom covered = feet hidden
+    play_area_margin_m: float = 4.0  # player positions further off court than this are measurement errors
+
     # --- smoothing ---
     smooth_accel_mps2: float = 4.0  # process noise (random acceleration)
     smooth_max_gap_s: float = 3.0  # bridge missing detections up to this long
