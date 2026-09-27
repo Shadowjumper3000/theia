@@ -57,9 +57,9 @@ def result():
 
 def test_spectators_and_officials_dropped(result):
     _, t, truth = result
-    for tid, who in truth.items():
-        if who == "spectator":
-            assert t.loc[tid, "status"] != "player"
+    for tid, row in t.iterrows():  # track ids are tracker id * 1000 + piece (split at the net)
+        if truth[tid // 1000] == "spectator":
+            assert row.status != "player"
 
 
 def test_six_clean_slots_per_team(result):
@@ -67,7 +67,7 @@ def test_six_clean_slots_per_team(result):
     players = t[t.status == "player"]
     assert players.groupby("team").slot.nunique().to_dict() == {"A": 6, "B": 6}
     for slot, g in players.groupby("slot"):
-        assert len({truth[i] for i in g.index}) == 1, f"{slot} mixes players"
+        assert len({truth[i // 1000] for i in g.index}) == 1, f"{slot} mixes players"
 
 
 def test_never_more_than_six_per_team_on_screen(result):
@@ -80,7 +80,7 @@ def test_confident_number_names_the_slot():
     first = next(t for t, p in truth.items() if p == "A0")
     ocr = pd.DataFrame({"frame": [10, 40, 70], "track_id": [first] * 3, "number": [7, 7, 7], "conf": [0.9, 0.8, 0.9]})
     rows, t = resolve_identities(df, app, ocr, FPS, Settings())
-    a0 = [i for i, p in truth.items() if p == "A0"]
+    a0 = [i for i in t.index if truth[i // 1000] == "A0"]
     assert set(t.loc[a0, "player_id"]) == {"A#7"}  # all fragments of that player carry the number
 
 
@@ -88,4 +88,4 @@ def test_without_appearance_only_short_plausible_gaps_join():
     df, _, truth = scene(2)
     rows, t = resolve_identities(df, None, pd.DataFrame(columns=["frame", "track_id", "number", "conf"]), FPS, Settings())
     for slot, g in t[t.status == "player"].groupby("slot"):
-        assert len({truth[i] for i in g.index}) == 1
+        assert len({truth[i // 1000] for i in g.index}) == 1

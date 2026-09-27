@@ -44,6 +44,7 @@ class Settings:
     id_w_color: float = 0.5
     id_w_motion: float = 0.5  # penalty for implausible jumps between consecutive fragments
     spectator_inplay_frac: float = 0.5  # share of time inside court + free zone needed to be a player
+    player_incourt_frac: float = 0.3  # share of time inside the court lines (bench / coaches never are)
     seated_aspect: float = 1.6  # box height/width below this looks seated (spectators)
     side_confidence: float = 0.8  # share of frames on one side of the net to trust side over jersey colour
 

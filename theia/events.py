@@ -119,7 +119,7 @@ def _attribute(frame, bxy, vb, va, dv, by_frame, court: Court, s: Settings, pose
             if (r.x1 - s.reach_side * w <= bx <= r.x2 + s.reach_side * w
                     and r.y1 - s.reach_above_head * h <= by <= r.y2):
                 d_box = np.hypot(bx - (r.x1 + r.x2) / 2, by - (r.y1 + 0.25 * h)) / h
-                kp = _pose_near(pose, frame, r.track_id) if pose else None
+                kp = _pose_near(pose, frame, getattr(r, "raw_track_id", r.track_id)) if pose else None  # pose uses tracker ids
                 d_hand = hand_distance(kp, (bx, by), h) if kp is not None else np.inf
                 cands.append((r, d_box, d_hand, kp))
     best = style = None
