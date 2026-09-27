@@ -95,6 +95,7 @@ class Settings:
     serve_pass_s: float = 1.0  # teammate touch within this after the "serve" = it was a pass, not a serve
     same_player_merge_s: float = 1.5  # toss + serve by the same player collapse to one touch
     rally_gap_s: float = 2.0  # ball unseen this long ends the rally
+    server_behind_m: float = 0.2  # at a serve whistle the server stands at least this far behind the endline
     serve_zone_m: float = 1.0  # server must be within this distance inside the endline (or behind it)
     block_zone_m: float = 1.5  # touch this close to the net right after an opponent's attack is a block
     bounce_radius_m: float = 2.5  # server bouncing the ball before serving

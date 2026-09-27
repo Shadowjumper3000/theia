@@ -35,3 +35,7 @@ packages = ["theia"]
 [tool.pyright]
 venvPath = "."
 venv = ".venv"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["models", "data", ".venv"]

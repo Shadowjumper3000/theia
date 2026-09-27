@@ -131,7 +131,8 @@ def classify_people(t: pd.DataFrame, s: Settings) -> pd.Series:
     reason = pd.Series("player", index=t.index)
     reason[t.span_s < s.min_tracklet_s] = "too short"
     reason[(reason == "player") & (t.inplay < s.spectator_inplay_frac)] = "outside play area"
-    reason[(reason == "player") & (t.incourt < s.player_incourt_frac)] = "rarely on court (bench / coach)"
+    service_zone = (~t.mx.between(0, LENGTH)) & t.mx.between(-4, LENGTH + 4) & t.my.between(-0.5, WIDTH + 0.5)
+    reason[(reason == "player") & (t.incourt < s.player_incourt_frac) & ~service_zone] = "rarely on court (bench / coach)"
     reason[(reason == "player") & (t.seated > 0.5) & ~on_court] = "seated off court"
     reason[(reason == "player") & (t.spread < s.stationary_std_m) & ~on_court & (t.span_s > 3)] = "stationary off court"
     return reason

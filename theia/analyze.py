@@ -11,7 +11,7 @@ import pandas as pd
 from .ball import build_ball_track
 from .paths import SetPaths
 from .court import Court
-from .events import Contact, Rally, build_rallies, detect_contacts
+from .events import Contact, Rally, build_rallies, detect_contacts, find_servers
 from .identity import Appearance, load_roster
 from .players import build_players
 from .pose import load_pose
@@ -58,7 +58,8 @@ def analyze(sp: SetPaths, court: Court, s: Settings) -> Analysis:
     ball = build_ball_track(balls, start, end, H, fps, s)
     contacts = detect_contacts(ball, start, fps, H, players, court, s, load_pose(cache / "pose.csv"))
     whistles = _whistles(meta, cache, s)
-    rallies = build_rallies(contacts, ball, start, fps, court, s, whistles)
+    servers = find_servers(whistles, positions, fps, s) if len(positions) else {}
+    rallies = build_rallies(contacts, ball, start, fps, court, s, whistles, servers)
     ball_xyz = _ball_3d(ball, start, rallies, court, fps, s)
     return Analysis(meta, court, players, positions, tracklets, ball, ball_xyz, whistles, contacts, rallies,
                     player_stats(rallies))
