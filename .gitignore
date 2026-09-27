@@ -1,0 +1,10 @@
+.venv/
+out*/
+*.pt
+__pycache__/
+*.mp4
+*.egg-info/
+*_openvino_model/
+yolo*-pose*.pt
+*.log
+court*.png

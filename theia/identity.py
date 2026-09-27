@@ -1,0 +1,279 @@
+"""Offline player identity: tracker fragments -> roster slots.
+
+The tracker restarts a player under a new ID after every occlusion or exit from the
+frame. Because we analyse after the fact, we can link fragments ("tracklets") over the
+whole segment instead of frame-to-frame:
+
+1. drop non-players: spectators, bench, referees, line judges (seated / stationary /
+   rarely inside the playing area);
+2. assign teams: side of the net when a tracklet clearly stays on one side (players never
+   cross it), else jersey colour clusters (the libero's different shirt is its own
+   cluster, mapped to a team by side);
+3. cluster each team's tracklets into slots with average-linkage merging on appearance +
+   colour + motion plausibility, under hard constraints: tracklets visible at the same
+   time are never the same player, a confident jersey number forces a merge, and at most
+   `max_slots_per_team` slots survive;
+4. at most `max_players_per_team` slots are shown per frame.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .court import LENGTH, NET_X, WIDTH
+from .settings import Settings
+
+COLOR_SCALE = 25.0  # Lab distance that counts as "clearly different kit"
+
+
+@dataclass
+class Appearance:
+    frame: np.ndarray
+    track_id: np.ndarray
+    emb: np.ndarray  # (n, d) L2-normalised
+    color: np.ndarray  # (n, 3) Lab
+
+    @classmethod
+    def load(cls, path: str | Path) -> "Appearance | None":
+        path = Path(path)
+        if not path.exists():
+            return None
+        z = np.load(path)
+        return cls(z["frame"], z["track_id"], z["emb"].astype(np.float32), z["color"])
+
+
+def tracklet_table(df: pd.DataFrame, app: Appearance | None, fps: float, s: Settings) -> pd.DataFrame:
+    """One row per raw track: time span, where it is, how it moves, what it looks like."""
+    df = df.sort_values("frame")
+    g = df.groupby("track_id")
+    head, tail = g.head(3).groupby("track_id"), g.tail(3).groupby("track_id")
+    h, w = df.y2 - df.y1, df.x2 - df.x1
+    inplay = df.cx.between(-3.5, LENGTH + 3.5) & df.cy.between(-2.0, WIDTH + 2.0)
+    t = pd.DataFrame({
+        "f0": g.frame.min(), "f1": g.frame.max(), "n": g.size(),
+        "x0": head.cx.mean(), "y0": head.cy.mean(), "x1": tail.cx.mean(), "y1": tail.cy.mean(),
+        "mx": g.cx.median(), "my": g.cy.median(),
+        "spread": np.hypot(g.cx.std().fillna(0), g.cy.std().fillna(0)),
+        "inplay": inplay.groupby(df.track_id).mean(),
+        "seated": (h / w.clip(lower=1) < s.seated_aspect).groupby(df.track_id).mean(),
+        "side_a": (df.cx < NET_X).groupby(df.track_id).mean(),
+    })
+    t["span_s"] = (t.f1 - t.f0 + 1) / fps
+    embs: dict[int, np.ndarray] = {}
+    colors: dict[int, np.ndarray] = {}
+    if app is not None and len(app.frame):
+        for tid, idx in pd.Series(np.arange(len(app.track_id))).groupby(app.track_id):
+            if tid in t.index:
+                e = app.emb[idx.to_numpy()].mean(axis=0)
+                embs[tid] = e / (np.linalg.norm(e) + 1e-9)
+                colors[tid] = np.nanmedian(app.color[idx.to_numpy()], axis=0)
+    t["emb"] = pd.Series([embs.get(i) for i in t.index], index=t.index, dtype=object)
+    t["color"] = pd.Series([colors.get(i) for i in t.index], index=t.index, dtype=object)
+    return t
+
+
+def classify_people(t: pd.DataFrame, s: Settings) -> pd.Series:
+    """'player' or why not."""
+    on_court = t.mx.between(0, LENGTH) & t.my.between(0, WIDTH)
+    reason = pd.Series("player", index=t.index)
+    reason[t.span_s < s.min_tracklet_s] = "too short"
+    reason[(reason == "player") & (t.inplay < s.spectator_inplay_frac)] = "outside play area"
+    reason[(reason == "player") & (t.seated > 0.5) & ~on_court] = "seated off court"
+    reason[(reason == "player") & (t.spread < s.stationary_std_m) & ~on_court & (t.span_s > 3)] = "stationary off court"
+    return reason
+
+
+def assign_teams(t: pd.DataFrame, s: Settings) -> pd.Series:
+    team = pd.Series(np.where(t.side_a >= 0.5, "A", "B"), index=t.index)
+    has_color = t.color.map(lambda c: c is not None and not np.isnan(c).any())
+    if has_color.sum() >= 6:
+        from sklearn.cluster import KMeans
+
+        X = np.stack(t.color[has_color].to_list())
+        k = 3 if has_color.sum() >= 12 else 2  # 2 kits (+ libero / referee shirt)
+        km = KMeans(k, n_init=10, random_state=0).fit(X, sample_weight=t.n[has_color].to_numpy())
+        lab = pd.Series(km.labels_, index=t.index[has_color])
+        # a colour cluster belongs to the team whose side its (confident) members mostly play on
+        conf = t.side_a[has_color].sub(0.5).abs() >= s.side_confidence - 0.5
+        votes = pd.DataFrame({"lab": lab, "a": t.side_a[has_color] >= 0.5, "w": t.n[has_color]})[conf]
+        cluster_team = {c: ("A" if (g.w * g.a).sum() >= (g.w * ~g.a).sum() else "B")
+                        for c, g in votes.groupby("lab")}
+        unsure = t.side_a.sub(0.5).abs() < s.side_confidence - 0.5
+        for tid in t.index[has_color & unsure]:
+            team[tid] = cluster_team.get(lab[tid], team[tid])
+    return team
+
+
+def _pair_distances(t: pd.DataFrame, fps: float, s: Settings) -> tuple[np.ndarray, np.ndarray]:
+    """Tracklet distance matrix and the 'visible at the same time' matrix."""
+    n = len(t)
+    f0, f1 = t.f0.to_numpy(), t.f1.to_numpy()
+    overlap = (f0[:, None] <= f1[None, :]) & (f0[None, :] <= f1[:, None])
+    np.fill_diagonal(overlap, False)
+
+    d = np.zeros((n, n))
+    have_emb = t.emb.map(lambda e: e is not None).to_numpy()
+    if have_emb.any():
+        E = np.stack([e if e is not None else np.zeros_like(t.emb[have_emb].iloc[0]) for e in t.emb])
+        app = 1 - E @ E.T
+        app[~have_emb, :] = 0.5  # unknown appearance: neutral
+        app[:, ~have_emb] = 0.5
+        d += s.id_w_appearance * app
+        C = np.stack([c if c is not None else np.full(3, np.nan) for c in t.color])
+        cd = np.linalg.norm(C[:, None] - C[None, :], axis=2) / COLOR_SCALE
+        d += s.id_w_color * np.nan_to_num(np.minimum(cd, 2.0), nan=0.5)
+
+    # motion: for i ending before j starts, is the jump from i's end to j's start plausible?
+    gap = (f0[None, :] - f1[:, None]) / fps  # gap[i, j] > 0 when i before j
+    jump = np.hypot(t.x1.to_numpy()[:, None] - t.x0.to_numpy()[None, :],
+                    t.y1.to_numpy()[:, None] - t.y0.to_numpy()[None, :])
+    allowed = 1.0 + s.stitch_speed_mps * np.clip(gap, 0, None)
+    pen = np.clip((jump - allowed) / 5.0, 0, 1)
+    motion = np.where(gap > 0, pen, pen.T)  # symmetric: use whichever order is chronological
+    d += s.id_w_motion * motion
+    if not have_emb.any():  # no appearance: only stitch short, plausible gaps, nearest continuation first
+        g = np.where(gap > 0, gap, gap.T)
+        rel = np.where(gap > 0, jump / allowed, (jump / allowed).T)
+        d = np.where((g > 0) & (g <= s.stitch_max_gap_s) & (rel <= 1), rel * s.id_link_threshold, np.inf)
+    np.fill_diagonal(d, np.inf)
+    return d, overlap
+
+
+def cluster_slots(t: pd.DataFrame, numbers: pd.Series, fps: float, s: Settings) -> pd.Series:
+    """Average-linkage merging of one team's tracklets under cannot-link (co-visible) and
+    must-link (same confident jersey number) constraints. Returns slot label per tracklet."""
+    n = len(t)
+    if n == 0:
+        return pd.Series(dtype=int)
+    D, O = _pair_distances(t, fps, s)
+    D = D.copy()
+    # without appearance the only evidence is link-by-link motion, so chains need single linkage;
+    # with appearance, average linkage keeps one look-alike fragment from bridging two players
+    single = t.emb.map(lambda e: e is None).all()
+    size = np.ones(n)
+    alive = np.ones(n, dtype=bool)
+    label = np.arange(n)
+    num = numbers.reindex(t.index).to_numpy(dtype=float, copy=True)
+
+    def merge(i: int, j: int) -> None:  # j into i
+        with np.errstate(invalid="ignore"):
+            if single:
+                D[i, :] = np.minimum(D[i, :], D[j, :])
+            else:  # Lance-Williams update for average linkage
+                D[i, :] = (size[i] * D[i, :] + size[j] * D[j, :]) / (size[i] + size[j])
+        D[:, i] = D[i, :]
+        D[i, i] = np.inf
+        O[i, :] |= O[j, :]
+        O[:, i] = O[i, :]
+        size[i] += size[j]
+        alive[j] = False
+        D[j, :] = D[:, j] = np.inf
+        label[label == j] = i
+        if np.isnan(num[i]):
+            num[i] = num[j]
+
+    # must-link: same confident number, never co-visible
+    for val in pd.unique(num[~np.isnan(num)]):
+        members = [i for i in range(n) if alive[i] and num[i] == val]
+        for j in members[1:]:
+            if alive[members[0]] and not O[members[0], j]:
+                merge(members[0], j)
+
+    while True:
+        M = np.where(O | ~alive[None, :] | ~alive[:, None], np.inf, D)
+        # different confident numbers are different players
+        both = ~np.isnan(num[:, None]) & ~np.isnan(num[None, :]) & (num[:, None] != num[None, :])
+        M[both] = np.inf
+        k = int(np.argmin(M))
+        i, j = divmod(k, n)
+        if not np.isfinite(M[i, j]) or M[i, j] > s.id_link_threshold:
+            break
+        merge(i, j)
+
+    lab = pd.Series(label, index=t.index)
+    # too many slots: keep the longest-lived, fold or drop the rest
+    dur = (t.f1 - t.f0 + 1).groupby(lab).sum().sort_values(ascending=False)
+    keep = set(dur.index[: s.max_slots_per_team])
+    for extra in dur.index[s.max_slots_per_team:]:
+        cand = [k for k in keep if not O[k, extra] and np.isfinite(D[k, extra]) and D[k, extra] <= 2 * s.id_link_threshold]
+        if cand:
+            lab[lab == extra] = min(cand, key=lambda k: D[k, extra])
+        else:
+            lab[lab == extra] = -1  # noise
+    return lab
+
+
+def vote_numbers(ocr: pd.DataFrame, key: pd.Series, s: Settings) -> pd.Series:
+    """Confident jersey number per group (key maps track_id -> group)."""
+    out = pd.Series(np.nan, index=pd.unique(key), dtype=float)
+    if ocr is None or ocr.empty:
+        return out
+    o = ocr[ocr.track_id.isin(key.index)].assign(g=lambda d: d.track_id.map(key))
+    for g, reads in o.groupby("g"):
+        votes = reads.groupby("number").conf.agg(["sum", "size"])
+        best = votes["sum"].idxmax()
+        if votes.loc[best, "size"] >= s.ocr_min_votes and votes.loc[best, "sum"] / votes["sum"].sum() >= s.ocr_min_share:
+            out[g] = best
+    return out
+
+
+def load_roster(path: str | Path) -> dict[str, str]:
+    """roster.json: {"A-P3": 7, "B-P1": "Libero", ...}; empty/null entries are ignored."""
+    path = Path(path)
+    if not path.exists():
+        return {}
+    return {k: str(v) for k, v in json.loads(path.read_text()).items() if v not in (None, "")}
+
+
+def resolve_identities(df: pd.DataFrame, app: Appearance | None, ocr: pd.DataFrame, fps: float,
+                       s: Settings, roster: dict[str, str] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """df: detections with cx, cy. Returns (player rows with team/slot/number/player_id,
+    tracklet table with the decision for every raw track)."""
+    t = tracklet_table(df, app, fps, s)
+    t["status"] = classify_people(t, s)
+    t["team"] = assign_teams(t, s)
+    t["slot"] = ""
+    track_numbers = vote_numbers(ocr, pd.Series(t.index, index=t.index), s)
+
+    for team in ("A", "B"):
+        sub = t[(t.status == "player") & (t.team == team)]
+        lab = cluster_slots(sub, track_numbers, fps, s)
+        # stable slot names by first appearance
+        order = sub.assign(lab=lab)[lab >= 0].groupby("lab").f0.min().sort_values()
+        names = {l: f"{team}-P{i + 1}" for i, l in enumerate(order.index)}
+        t.loc[sub.index, "slot"] = lab.map(names).fillna("")
+        t.loc[sub.index[lab.to_numpy() < 0], "status"] = "unlinked (too many slots)"
+
+    t["number"] = np.nan
+    slotted = t[t.slot != ""]
+    slot_numbers = vote_numbers(ocr, slotted.slot, s)
+    # one number per team: the slot with the most support keeps it
+    for (team, num), grp in slotted.assign(num=slotted.slot.map(slot_numbers)).dropna(subset=["num"]).groupby(["team", "num"]):
+        winners = grp.groupby("slot").n.sum().sort_values(ascending=False)
+        slot_numbers[winners.index[1:]] = np.nan
+    t.loc[slotted.index, "number"] = slotted.slot.map(slot_numbers)
+
+    roster = roster or {}
+    def pid(row) -> str:
+        if row.slot in roster:
+            return f"{row.team}#{roster[row.slot]}"
+        return f"{row.team}#{int(row.number)}" if pd.notna(row.number) else row.slot
+    t["player_id"] = [pid(r) if r.slot else "" for r in t.itertuples()]
+
+    rows = df[df.track_id.isin(t.index[t.slot != ""])].join(t[["team", "slot", "number", "player_id"]], on="track_id")
+    rows = _cap_per_frame(rows, t, s)
+    return rows, t
+
+
+def _cap_per_frame(rows: pd.DataFrame, t: pd.DataFrame, s: Settings) -> pd.DataFrame:
+    """A team never has more than 6 on court: in crowded frames drop the least established slots.
+    Also a slot is one person: if two of its rows share a frame keep the larger box."""
+    rows = rows.assign(_h=rows.y2 - rows.y1).sort_values("_h", ascending=False).drop_duplicates(["frame", "slot"])
+    life = t[t.slot != ""].assign(life=lambda d: d.f1 - d.f0 + 1).groupby("slot").life.sum()
+    rows = rows.assign(_life=rows.slot.map(life)).sort_values(["frame", "team", "_life"], ascending=[True, True, False])
+    rank = rows.groupby(["frame", "team"]).cumcount()
+    return rows[rank < s.max_players_per_team].drop(columns=["_h", "_life"]).sort_values(["frame", "slot"])
