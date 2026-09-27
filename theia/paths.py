@@ -130,11 +130,23 @@ class Game:
             raise KeyError(f"no set {set_id!r} in {self.id}; add it with `theia set add`")
         return sets[set_id]
 
-    def add_set(self, set_id: str, court: str, start: int, end: int | None) -> SetPaths:
-        if not self.calib(court).exists():
+    def video_for(self, set_id: str) -> str:
+        """A set can have its own video file (one recording per set); default: the game's."""
+        return self.set_config(set_id).get("video") or self.video
+
+    def add_set(self, set_id: str, court: str | None, start: int, end: int | None,
+                video: str | Path | None = None) -> SetPaths:
+        """court may be None for now (labelling needs no calibration; analysis does)."""
+        if court is not None and not self.calib(court).exists():
             raise FileNotFoundError(f"calibration {court!r} missing; run `theia calibrate {self.id} --name {court}`")
         cfg = self.load()
-        cfg["sets"][_check_id("set", set_id)] = {"court": court, "start": start, "end": end}
+        entry = {"court": court, "start": start, "end": end}
+        if video is not None:
+            video = Path(video).expanduser().resolve()
+            if not video.exists():
+                raise FileNotFoundError(video)
+            entry["video"] = str(video)
+        cfg["sets"][_check_id("set", set_id)] = entry
         self.save(cfg)
         return self.set(set_id)
 

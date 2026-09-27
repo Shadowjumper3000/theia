@@ -69,14 +69,21 @@ def _settings(game: Game, override: str | None) -> Settings:
     return Settings(**cfg)
 
 
-def _set_context(args, set_id: str):
+def _set_context(args, set_id: str, need_court: bool = True):
     game = Game.open(args.game)
     try:
         cfg = game.set_config(set_id)
     except KeyError as e:
         raise SystemExit(str(e))
     sp = game.set(set_id)
-    return game, sp, cfg, Court.load(game.calib(cfg["court"])), _settings(game, args.settings)
+    if cfg.get("court") is None:
+        if need_court:
+            raise SystemExit(f"set {set_id} has no calibration yet: `theia calibrate {game.id} --set {set_id} --name <court>`"
+                             f" then `theia set add {game.id} {set_id} --court <court> ...`")
+        court = None
+    else:
+        court = Court.load(game.calib(cfg["court"]))
+    return game, sp, cfg, court, _settings(game, args.settings)
 
 
 def _sets(args) -> list[str]:
@@ -108,7 +115,7 @@ def cmd_game_show(args):
 
 def cmd_calibrate(args):
     g = Game.open(args.game)
-    video = g.video
+    video = g.video_for(args.set) if args.set else g.video
     frame = _frame(video, _to_frame(args.frame, video))
     court = calibrate_interactive(frame)
     path = g.calib(args.name)
@@ -119,7 +126,8 @@ def cmd_calibrate(args):
 
 def cmd_set_add(args):
     g = Game.open(args.game)
-    sp = g.add_set(args.set, args.court, _to_frame(args.start, g.video) or 0, _to_frame(args.end, g.video))
+    video = args.video or g.video
+    sp = g.add_set(args.set, args.court, _to_frame(args.start, video) or 0, _to_frame(args.end, video), args.video)
     print(f"added set {sp.id} to {g.config}")
 
 
@@ -129,7 +137,7 @@ def stage_detect(args, set_id: str):
     from .detect import detect_video
 
     game, sp, cfg, court, s = _set_context(args, set_id)
-    detect_video(game.video, sp.work, s, start=cfg["start"], end=cfg["end"], ocr=not args.no_ocr,
+    detect_video(game.video_for(set_id), sp.work, s, start=cfg["start"], end=cfg["end"], ocr=not args.no_ocr,
                  ball_weights=args.ball_weights, device=args.device, court=court)
 
 
@@ -138,7 +146,7 @@ def stage_ball(args, set_id: str):
 
     game, sp, cfg, court, s = _set_context(args, set_id)
     meta = json.loads((sp.work / "meta.json").read_text())
-    detect_ball(game.video, sp.work / "balls_vballnet.csv", meta["start"], meta["end"])
+    detect_ball(game.video_for(set_id), sp.work / "balls_vballnet.csv", meta["start"], meta["end"])
 
 
 def stage_analyze(args, set_id: str, quiet: bool = False):
@@ -164,7 +172,7 @@ def stage_pose(args, set_id: str):
         stage_analyze(args, set_id, quiet=True)
     fps = json.loads((sp.work / "meta.json").read_text())["fps"]
     frames = contact_frames(pd.read_csv(contacts_csv), fps, s)
-    run_pose(game.video, sp.work, frames, pd.read_csv(sp.work / "detections.csv"), s, args.device)
+    run_pose(game.video_for(set_id), sp.work, frames, pd.read_csv(sp.work / "detections.csv"), s, args.device)
 
 
 def stage_render(args, set_id: str, a=None):
@@ -173,7 +181,7 @@ def stage_render(args, set_id: str, a=None):
     game, sp, *_ = _set_context(args, set_id)
     if a is None:
         a = stage_analyze(args, set_id, quiet=True)
-    path = render(game.video, a, sp.out("birdseye.mp4"), side_by_side=not args.map_only)
+    path = render(game.video_for(set_id), a, sp.out("birdseye.mp4"), side_by_side=not args.map_only)
     print(f"[{set_id}] wrote {path}")
 
 
@@ -221,17 +229,51 @@ def per_set(stage):
     return cmd
 
 
+def stage_candidates(args, set_id: str):
+    """Touch candidates from the ball alone (VballNet pass + direction changes): what the
+    labelling tool steps through. Needs no calibration and no player detection."""
+    import pandas as pd
+
+    from .ball import build_ball_track
+    from .events import detect_contacts
+    from .vballnet import detect_ball
+
+    game, sp, cfg, court, s = _set_context(args, set_id, need_court=False)
+    video = game.video_for(set_id)
+    cap = cv2.VideoCapture(video)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    cap.release()
+    start, end = cfg["start"], cfg["end"] or total
+    balls_csv = sp.work / "balls_vballnet.csv"
+    if not balls_csv.exists():
+        detect_ball(video, balls_csv, start, end, threads=args.threads)
+    ball = build_ball_track(pd.read_csv(balls_csv), start, end, H, fps, s)
+    contacts = detect_contacts(ball, start, fps, H, pd.DataFrame(), court, s)
+    out = pd.DataFrame([vars(c) for c in contacts])
+    out.to_csv(sp.work / "candidates.csv", index=False)
+    meta = sp.work / "meta.json"
+    if not meta.exists():
+        meta.write_text(json.dumps({"video": video, "fps": fps, "width": W, "height": H, "start": start, "end": end}))
+    print(f"[{set_id}] {len(out)} touch candidates -> {sp.work / 'candidates.csv'}")
+
+
 def stage_label(args, set_id: str):
     import pandas as pd
 
     from .label import label_touches
 
-    game, sp, *_ = _set_context(args, set_id)
+    game, sp, *_ = _set_context(args, set_id, need_court=False)
     contacts = sp.work / "contacts.csv"
-    if not contacts.exists():
-        stage_analyze(args, set_id, quiet=True)
+    candidates = sp.work / "candidates.csv"
+    source = contacts if contacts.exists() else candidates
+    if not source.exists():
+        raise SystemExit(f"nothing to label yet for {set_id}: run `theia candidates {game.id} {set_id}` first")
+    tracks = sp.work / "player_tracks.csv"
     fps = json.loads((sp.work / "meta.json").read_text())["fps"]
-    label_touches(game.video, pd.read_csv(contacts), pd.read_csv(sp.work / "player_tracks.csv"),
+    label_touches(game.video_for(set_id), pd.read_csv(source),
+                  pd.read_csv(tracks) if tracks.exists() else pd.DataFrame(),
                   game.root / f"{set_id}_touch_labels.csv", fps)
 
 
@@ -242,7 +284,7 @@ def cmd_roster(args):
     for sid in _sets(args):
         a = stage_analyze(args, sid, quiet=True)
         sp = game.set(sid)
-        sheet, js = make_roster(game.video, a, sp.out("roster.png"), sp.roster)
+        sheet, js = make_roster(game.video_for(sid), a, sp.out("roster.png"), sp.roster)
         print(f"[{sid}] open {sheet}, write each slot's jersey number (or a name) into {js}, then `theia analyze`")
 
 
@@ -291,13 +333,15 @@ def main(argv=None):
     c.add_argument("game")
     c.add_argument("--name", default="court1", help="calibration name, e.g. court1")
     c.add_argument("--frame", default="0", help="frame or time (8:30) to calibrate on")
+    c.add_argument("--set", help="calibrate on this set's video (when sets have their own files)")
     c.set_defaults(fn=cmd_calibrate)
 
     st = sub.add_parser("set", help="define sets").add_subparsers(dest="set_cmd", required=True)
     sa = st.add_parser("add", help="add a set: a time range filmed from one calibrated camera position")
     sa.add_argument("game")
     sa.add_argument("set")
-    sa.add_argument("--court", required=True, help="calibration name")
+    sa.add_argument("--court", help="calibration name (can be added later; labelling works without)")
+    sa.add_argument("--video", help="this set's own video file (default: the game's video)")
     sa.add_argument("--start", default="0")
     sa.add_argument("--end")
     sa.set_defaults(fn=cmd_set_add)
@@ -331,7 +375,10 @@ def main(argv=None):
     r = stage_parser("render", "stage 4: bird's-eye video", per_set(stage_render))
     r.add_argument("--map-only", action="store_true")
     stage_parser("roster", "contact sheet + roster.json to name player slots by hand", cmd_roster)
-    stage_parser("label", "label detected touches with one key each (training data for actions)", per_set(stage_label))
+    ca = stage_parser("candidates", "ball-only pass: touch candidates to label (no calibration needed)",
+                      per_set(stage_candidates))
+    ca.add_argument("--threads", type=int, default=6, help="CPU threads for the ball network")
+    stage_parser("label", "label touches with one key each (training data for actions)", per_set(stage_label))
     stage_parser("merge", "combine all analysed sets into the match stat sheet", cmd_merge, sets_opt=False)
 
     args = p.parse_args(argv)

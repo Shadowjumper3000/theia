@@ -38,13 +38,16 @@ def _peak(heat: np.ndarray, threshold: float, frame_w: int, frame_h: int):
 
 
 def detect_ball(video: str | Path, out_csv: Path, start: int, end: int, frames: set[int] | None = None,
-                model: str = DEFAULT_MODEL, threshold: float = 0.5) -> Path:
+                model: str = DEFAULT_MODEL, threshold: float = 0.5, threads: int | None = None) -> Path:
     """Ball candidates for [start, end). `frames` limits work to frames of interest (e.g. play);
     the two frames before each are decoded too because the network needs 3 in a row."""
     import onnxruntime as ort
 
     path = Path(model) if Path(model).is_absolute() else models_root() / model
-    sess = ort.InferenceSession(str(path))
+    opts = ort.SessionOptions()
+    if threads:
+        opts.intra_op_num_threads = threads  # leave cores free so the laptop stays usable
+    sess = ort.InferenceSession(str(path), opts)
     name = sess.get_inputs()[0].name
     cap = cv2.VideoCapture(str(video))
     W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))

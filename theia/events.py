@@ -134,6 +134,8 @@ def _attribute(frame, bxy, vb, va, dv, by_frame, court: Court, s: Settings, pose
         if not (near_feet and bouncing):
             return Contact(frame, "player", (bx, by), (float(best.cx), float(best.cy)),
                            best.player_id, best.team, float(dv), style)
+    if bouncing and court is None:
+        return Contact(frame, "floor", (bx, by), None, dv=float(dv))
     if bouncing:
         land = court.to_court([[bx, by]])[0]
         m = s.floor_margin_m  # a "bounce" projecting far off court was really in the air (missed touch)
