@@ -30,7 +30,8 @@ def scene(seed=0):
                 truth[tid] = player
                 for f in range(a, b - 8):  # 8-frame gap before the next fragment
                     pos = np.clip(pos + rng.normal(0, 0.03, 2), [xs[0], 0.5], [xs[1], 8.5])
-                    rows.append((f, tid, 900.0, 400.0, 950.0, 550.0, 0.9, pos[0], pos[1]))
+                    u, v = 100 + 190 * pos[1], 900 - 30 * pos[0]  # rough perspective: box follows the player
+                    rows.append((f, tid, u - 25, v - 150, u + 25, v, 0.9, pos[0], pos[1]))
                     if f % 5 == 0:
                         e = vec + rng.normal(0, 0.15, 64)
                         app.append((f, tid, e / np.linalg.norm(e), color + rng.normal(0, 3, 3)))

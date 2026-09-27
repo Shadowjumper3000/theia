@@ -151,6 +151,38 @@ def tracklet_table(df: pd.DataFrame, app: Appearance | None, fps: float, s: Sett
     return t
 
 
+def find_duplicates(df: pd.DataFrame, min_share: float = 0.6) -> set[int]:
+    """Tracks that are a second box on someone already tracked: while both are visible, the
+    smaller box sits (mostly) inside the other one. Keeps the track with more detections."""
+    together: dict[tuple[int, int], int] = {}
+    inside: dict[tuple[int, int], int] = {}
+    for _, g in df.groupby("frame"):
+        if len(g) < 2:
+            continue
+        b = g[["x1", "y1", "x2", "y2"]].to_numpy()
+        tid = g.track_id.to_numpy()
+        area = (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+        iw = np.clip(np.minimum(b[:, None, 2], b[None, :, 2]) - np.maximum(b[:, None, 0], b[None, :, 0]), 0, None)
+        ih = np.clip(np.minimum(b[:, None, 3], b[None, :, 3]) - np.maximum(b[:, None, 1], b[None, :, 1]), 0, None)
+        contained = iw * ih / np.maximum(np.minimum(area[:, None], area[None, :]), 1.0)
+        ii, jj = np.nonzero(np.triu(contained > 0.8, 1))
+        for i, j in zip(ii, jj):
+            key = (int(min(tid[i], tid[j])), int(max(tid[i], tid[j])))
+            inside[key] = inside.get(key, 0) + 1
+    if not inside:
+        return set()
+    n = df.groupby("track_id").size()
+    frames = df.groupby("track_id").frame.agg(["min", "max"])
+    dup = set()
+    for (a, b), k in inside.items():
+        lo, hi = max(frames.loc[a, "min"], frames.loc[b, "min"]), min(frames.loc[a, "max"], frames.loc[b, "max"])
+        co = min(len(df.frame[(df.track_id == a) & df.frame.between(lo, hi)]),
+                 len(df.frame[(df.track_id == b) & df.frame.between(lo, hi)])) if hi >= lo else 0
+        if co and k >= min_share * co:
+            dup.add(a if n[a] < n[b] else b)
+    return dup
+
+
 def classify_people(t: pd.DataFrame, s: Settings) -> pd.Series:
     """'player' or why not."""
     on_court = t.mx.between(0, LENGTH) & t.my.between(0, WIDTH)
@@ -405,6 +437,8 @@ def resolve_identities(df: pd.DataFrame, app: Appearance | None, ocr: pd.DataFra
         ocr = ocr.rename(columns={"track_id": "raw_track_id"}).merge(key, how="inner")
     t = tracklet_table(df, app, fps, s)
     t["status"] = classify_people(t, s)
+    dup = find_duplicates(df[df.track_id.isin(t.index[t.status == "player"])])
+    t.loc[t.index.isin(dup), "status"] = "duplicate box"
     t["team"] = assign_teams(t, s)
     t["slot"] = ""
     track_numbers = vote_numbers(ocr, pd.Series(t.index, index=t.index), s)

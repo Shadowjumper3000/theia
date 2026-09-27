@@ -137,7 +137,7 @@ def render(video: str | Path, a: Analysis, out_path: str | Path, side_by_side: b
         if side_by_side and f in boxes:
             for r in boxes[f].itertuples():
                 x1, y1, x2, y2 = map(int, (r.x1, r.y1, r.x2, r.y2))
-                cv2.rectangle(frame, (x1, y1), (x2, y2), TEAM_BGR[r.team], 2 if r.measured else 1)
+                cv2.rectangle(frame, (x1, y1), (x2, y2), TEAM_BGR[r.team], 2)  # same weight: no blinking
                 cv2.putText(frame, r.player_id, (x1, y1 - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.6, TEAM_BGR[r.team], 2)
 
         # ball: 3-D flight fit (floor shadow + height) or, failing that, touch-to-touch estimate
