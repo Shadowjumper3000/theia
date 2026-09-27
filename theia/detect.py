@@ -56,9 +56,17 @@ def far_band(court, W: int, H: int) -> tuple[int, int, int, int] | None:
     reliably. The full frame is still processed; this only adds detections."""
     if court is None:
         return None
-    xs, ys = np.meshgrid(np.linspace(9, 19.5, 8), np.linspace(-1.5, 10.5, 8))
-    img = court.to_image(np.stack([xs.ravel(), ys.ravel()], axis=1))
-    img = img[np.isfinite(img).all(axis=1)]
+
+    def half(x_from: float, x_to: float) -> np.ndarray:
+        xs, ys = np.meshgrid(np.linspace(x_from, x_to, 8), np.linspace(-1.5, 10.5, 8))
+        img = court.to_image(np.stack([xs.ravel(), ys.ravel()], axis=1))
+        return img[np.isfinite(img).all(axis=1)]
+
+    def area(img: np.ndarray) -> float:
+        return float(np.prod(img.max(axis=0) - img.min(axis=0))) if len(img) else np.inf
+
+    # the far half is the one that looks smaller: works whichever endline the camera is behind
+    img = min(half(9, 19.5), half(-1.5, 9), key=area)
     if len(img) == 0:
         return None
     x0, y0 = img.min(axis=0)
