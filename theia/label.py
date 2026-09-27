@@ -17,7 +17,33 @@ ACTIONS = {"s": "serve", "r": "reception", "t": "set", "a": "attack", "b": "bloc
 KEYS = {ord(k): (v, "A") for k, v in ACTIONS.items()} | {ord(k.upper()): (v, "B") for k, v in ACTIONS.items()}
 KEYS |= {ord("n"): ("no-touch", None), ord("z"): ("point", "A"), ord("x"): ("point", "B")}
 HELP = ("s serve r reception t set a attack b block d dig f free-ball (Shift = far team)   "
-        "n not a touch   z/x point to near/far team   k skip to next rally   space pause   backspace undo   q quit")
+        "n not a touch   z/x point to near/far team   k skip to next rally   space pause   backspace undo   Esc quit")
+LEGEND = [
+    "WHO TOUCHED IT?  key = near team,  Shift+key = far team",
+    "  S serve   R reception   T set   A attack",
+    "  B block   D dig         F free ball",
+    "NOT A TOUCH / RALLY END",
+    "  N  not a touch (bounce, toss, dead ball)",
+    "  Z  point won by near team   X  by far team",
+    "CONTROL",
+    "  K  skip to next rally (dead time)",
+    "  Space pause   Backspace undo   Esc save+quit",
+    "Red frame = the moment to judge; red circle = ball",
+]
+
+
+def _legend(img: np.ndarray, status: str) -> None:
+    """Key legend in the top-left corner on a dark panel, plus the current item's status."""
+    lines = [status, ""] + LEGEND
+    scale, lh = 0.8, 34
+    w = int(max(cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)[0][0] for t in lines)) + 30
+    h = lh * len(lines) + 20
+    roi = img[0:h, 0:w]
+    roi[:] = (roi * 0.25).astype(img.dtype)
+    for k, t in enumerate(lines):
+        color = (0, 255, 255) if k == 0 else (120, 220, 255) if t.isupper() or t.startswith(("WHO", "NOT", "CONTROL")) \
+            else (255, 255, 255)
+        cv2.putText(img, t, (15, 35 + k * lh), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 2, cv2.LINE_AA)
 
 
 def _clip(cap, center: int, half: int) -> list[tuple[int, np.ndarray]]:
@@ -69,11 +95,11 @@ def label_touches(video: str | Path, contacts: pd.DataFrame, players: pd.DataFra
                 if f == c.frame:  # flash the contact frame
                     cv2.rectangle(vis, (0, 0), (vis.shape[1] - 1, vis.shape[0] - 1), (0, 0, 255), 12)
                 guess = f"detected: {c.player_id} (team {team})" if isinstance(c.get("player_id"), str) else f"{c.kind}"
-                cv2.putText(vis, f"{i + 1}/{len(todo)}  t={c.frame / fps:.1f}s  {guess}",
-                            (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 255), 3)
+                paused_txt = "  PAUSED" if paused else ""
+                _legend(vis, f"{i + 1}/{len(todo)}   t = {int(c.frame / fps) // 60}:{c.frame / fps % 60:04.1f}   {guess}{paused_txt}")
                 cv2.imshow(win, vis)
                 key = cv2.waitKey(int(1000 / fps) * (3 if f == c.frame else 1)) & 0xFF
-                if key == ord("q"):
+                if key == 27:  # Esc: stop (everything so far is already saved)
                     raise KeyboardInterrupt
                 if key == ord(" "):
                     paused = not paused
