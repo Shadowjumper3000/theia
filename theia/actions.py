@@ -103,6 +103,7 @@ def predict(models, df: pd.DataFrame) -> pd.DataFrame:
     pt = team.predict_proba(X)
     out["team"] = team.classes_[pt.argmax(1)]
     out["team_p"] = pt.max(1)
+    out["p_a"] = pt[:, list(team.classes_).index("A")]
     return out
 
 
@@ -124,31 +125,37 @@ _GRAMMAR = {
 _START = {"serve": 1.0, "reception": 0.2, "dig": 0.1}  # a sequence may begin after a missed serve
 
 
-def decode_rally(probs: np.ndarray, teams: list[str], floor: float = 1e-3) -> list[str]:
-    """Viterbi over one rally's touches. probs: (n, len(TOUCHES)) classifier probabilities
-    (renormalised over touch classes); teams: predicted team per touch."""
-    n = len(teams)
+def decode_rally(probs: np.ndarray, p_a: np.ndarray, floor: float = 1e-3) -> tuple[list[str], list[str]]:
+    """Viterbi over one rally's touches, deciding action and team together. probs: (n,
+    len(TOUCHES)) classifier probabilities (renormalised over touch classes); p_a: (n,)
+    probability that each touch is team A's. Team is part of the state because the
+    grammar hinges on "same team as the previous touch?", and one hard team error would
+    otherwise derail the whole rally."""
+    n = len(p_a)
     if n == 0:
-        return []
-    k = len(TOUCHES)
+        return [], []
+    states = [(a, t) for t in "AB" for a in TOUCHES]
+    pa = np.clip(np.asarray(p_a, float), floor, 1 - floor)
     logp = np.log(np.clip(probs, floor, 1))
-    score = np.array([np.log(_START.get(a, floor)) for a in TOUCHES]) + logp[0]
-    back = np.zeros((n, k), dtype=int)
+    emit = np.concatenate([logp + np.log(pa)[:, None], logp + np.log(1 - pa)[:, None]], axis=1)
+    trans = np.array([[np.log(_GRAMMAR.get((a, b, ta == tb), floor)) for b, tb in states] for a, ta in states])
+    score = np.array([np.log(_START.get(a, floor)) for a, _ in states]) + emit[0]
+    back = np.zeros((n, len(states)), dtype=int)
     for i in range(1, n):
-        same = teams[i] == teams[i - 1]
-        trans = np.array([[np.log(_GRAMMAR.get((a, b, same), floor)) for b in TOUCHES] for a in TOUCHES])
         cand = score[:, None] + trans
         back[i] = cand.argmax(0)
-        score = cand.max(0) + logp[i]
+        score = cand.max(0) + emit[i]
     seq = [int(score.argmax())]
     for i in range(n - 1, 0, -1):
         seq.append(int(back[i][seq[-1]]))
-    return [TOUCHES[j] for j in seq[::-1]]
+    seq = [states[j] for j in seq[::-1]]
+    return [a for a, _ in seq], [t for _, t in seq]
 
 
 def decode_touches(pred: pd.DataFrame, action_model, X: np.ndarray, fps: float, gap_s: float = 4.0,
                    touch_threshold: float = 0.5) -> pd.DataFrame:
-    """Keep likely touches, split them into rallies at gaps, decode each with the grammar."""
+    """Keep likely touches, split them into rallies at gaps, decode each with the grammar
+    (adds `decoded` action and `decoded_team`)."""
     classes = list(action_model.classes_)
     proba = action_model.predict_proba(X)
     keep = pred.p_touch.to_numpy() >= touch_threshold
@@ -157,6 +164,9 @@ def decode_touches(pred: pd.DataFrame, action_model, X: np.ndarray, fps: float, 
     pt = pt / pt.sum(1, keepdims=True).clip(1e-9)
     t["rally_seq"] = (t.frame.diff().fillna(0) > gap_s * fps).cumsum()
     t["decoded"] = ""
+    t["decoded_team"] = ""
     for _, idx in t.groupby("rally_seq").indices.items():
-        t.iloc[idx, t.columns.get_loc("decoded")] = decode_rally(pt[idx], t.team.iloc[idx].tolist())
+        acts, teams = decode_rally(pt[idx], t.p_a.iloc[idx].to_numpy())
+        t.iloc[idx, t.columns.get_loc("decoded")] = acts
+        t.iloc[idx, t.columns.get_loc("decoded_team")] = teams
     return t
