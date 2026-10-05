@@ -218,13 +218,12 @@ def render_actions(video: str, meta: dict, touches, rallies, balls, out: Path, p
                 bx, by = ball.loc[f]
                 cv2.circle(img, (int(bx * scale), int(by * scale)), 14, BALL_BGR, 2, cv2.LINE_AA)
             done = rt[rt.frame <= f]
-            if len(done):  # the latest touch, at the ball, for a second
+            if len(done):  # the latest touch, centred under the top bar, for a second
                 t = done.iloc[-1]
                 if f - t.frame < fps:
-                    xy = _xy_or_none(t.get("image_xy")) if "image_xy" in t else None
-                    x, y = (xy if xy else (meta["width"] / 2, meta["height"] / 3))
-                    _label(img, f"{t.decoded_team} {t.decoded}", (int(x * scale) + 18, int(y * scale) - 18),
-                           TEAM_BGR[t.decoded_team], 1.0)
+                    text = f"{t.decoded_team} {t.decoded}"
+                    (w, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 1.2, 2)
+                    _tag(img, text, ((size[0] - w) // 2, 94), TEAM_BGR[t.decoded_team], 1.2)
             score = before if f <= int(round(r.end_s * fps)) else {"A": int(r.score_A), "B": int(r.score_B)}
             head = f"rally {r.rally}   {r.serving_team} serves   A {score['A']} - {score['B']} B"
             if f > int(round(r.end_s * fps)) and isinstance(r.winner, str):
@@ -246,16 +245,9 @@ def render_actions(video: str, meta: dict, touches, rallies, balls, out: Path, p
     return out
 
 
-def _label(img, text, org, color, scale):
+def _tag(img, text, org, color, scale):
     (w, h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
     x, y = org
     cv2.rectangle(img, (x - 6, y - h - 8), (x + w + 6, y + 8), color, -1)
     cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 2, cv2.LINE_AA)
 
-
-def _xy_or_none(v):
-    try:
-        x, y = (float(t) for t in str(v).strip("()").split(","))
-        return x, y
-    except ValueError:
-        return None
