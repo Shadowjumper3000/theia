@@ -176,3 +176,86 @@ def render(video: str | Path, a: Analysis, out_path: str | Path, side_by_side: b
     else:
         raw.rename(out_path)
     return out_path
+
+
+# ---------------------------------------------------------------- learned actions overlay
+
+def render_actions(video: str, meta: dict, touches, rallies, balls, out: Path, pad_s: float = 2.0,
+                   width: int = 1280) -> Path:
+    """Source video cut to the rallies of `theia actions`, with the ball, each touch's action
+    and team as it happens, the rally's sequence so far and the running score."""
+    import pandas as pd
+
+    fps = meta["fps"]
+    scale = width / meta["width"]
+    size = (width, int(round(meta["height"] * scale)))
+    ball = balls.groupby("frame")[["x", "y"]].first()
+    pad = int(pad_s * fps)
+    segs = []
+    prev = {"A": 0, "B": 0}
+    for r in rallies.itertuples():
+        a, b = int(round(r.start_s * fps)) - pad, int(round(r.end_s * fps)) + pad
+        segs.append((a, b, r, dict(prev)))
+        prev = {"A": int(r.score_A), "B": int(r.score_B)}
+    touches = touches.sort_values("frame")
+
+    raw = out.with_suffix(".raw.mp4")
+    writer = cv2.VideoWriter(str(raw), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
+    cap = cv2.VideoCapture(str(video))
+    pos = 0
+    for a, b, r, before in segs:
+        while pos < a:  # decode forward; seeking HEVC is slow and imprecise
+            cap.grab()
+            pos += 1
+        rt = touches[(touches.frame >= a) & (touches.frame <= b)]
+        for f in range(a, b + 1):
+            ok, img = cap.read()
+            pos += 1
+            if not ok:
+                break
+            img = cv2.resize(img, size)
+            if f in ball.index:
+                bx, by = ball.loc[f]
+                cv2.circle(img, (int(bx * scale), int(by * scale)), 14, BALL_BGR, 2, cv2.LINE_AA)
+            done = rt[rt.frame <= f]
+            if len(done):  # the latest touch, at the ball, for a second
+                t = done.iloc[-1]
+                if f - t.frame < fps:
+                    xy = _xy_or_none(t.get("image_xy")) if "image_xy" in t else None
+                    x, y = (xy if xy else (meta["width"] / 2, meta["height"] / 3))
+                    _label(img, f"{t.decoded_team} {t.decoded}", (int(x * scale) + 18, int(y * scale) - 18),
+                           TEAM_BGR[t.decoded_team], 1.0)
+            score = before if f <= int(round(r.end_s * fps)) else {"A": int(r.score_A), "B": int(r.score_B)}
+            head = f"rally {r.rally}   {r.serving_team} serves   A {score['A']} - {score['B']} B"
+            if f > int(round(r.end_s * fps)) and isinstance(r.winner, str):
+                head += f"   point {r.winner}"
+            cv2.rectangle(img, (0, 0), (size[0], 44), (25, 25, 25), -1)
+            cv2.putText(img, head, (14, 31), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
+            seq = "  >  ".join(f"{t.decoded_team} {t.decoded}" for t in done.itertuples())[-110:]
+            cv2.rectangle(img, (0, size[1] - 36), (size[0], size[1]), (25, 25, 25), -1)
+            cv2.putText(img, seq, (14, size[1] - 11), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (230, 230, 230), 1, cv2.LINE_AA)
+            writer.write(img)
+    cap.release()
+    writer.release()
+    if shutil.which("ffmpeg"):
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(raw), "-c:v", "libx264", "-crf", "23",
+                        "-preset", "veryfast", "-pix_fmt", "yuv420p", str(out)], check=True)
+        raw.unlink()
+    else:
+        raw.rename(out)
+    return out
+
+
+def _label(img, text, org, color, scale):
+    (w, h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
+    x, y = org
+    cv2.rectangle(img, (x - 6, y - h - 8), (x + w + 6, y + 8), color, -1)
+    cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 2, cv2.LINE_AA)
+
+
+def _xy_or_none(v):
+    try:
+        x, y = (float(t) for t in str(v).strip("()").split(","))
+        return x, y
+    except ValueError:
+        return None

@@ -325,6 +325,8 @@ def cmd_actions(args):
     labelled set of the game (hand labels weigh more than contact-sheet labels), then the
     rally grammar, then rallies and a score from the serve sequence. Team-level stats only."""
     from .actions import run_set, set_inputs, train_game
+    import pandas as pd
+
     from .stats import player_stats, rally_log, touch_log
 
     game = Game.open(args.game)
@@ -343,7 +345,9 @@ def cmd_actions(args):
         touches, rallies = run_set(model, inputs[sid], s)
         fps = inputs[sid]["meta"]["fps"]
         sp = game.set(sid)
-        touches.assign(time_s=(touches.frame / fps).round(2)).to_csv(sp.out("ball_touches.csv"), index=False)
+        cands = pd.read_csv(sp.work / "candidates.csv").drop_duplicates("frame")[["frame", "image_xy"]]
+        touches = touches.merge(cands, on="frame", how="left").assign(time_s=(touches.frame / fps).round(2))
+        touches.to_csv(sp.out("ball_touches.csv"), index=False)
         log = rally_log(rallies, fps)
         log.to_csv(sp.out("ball_rallies.csv"), index=False)
         player_stats(rallies).to_csv(sp.out("ball_stats.csv"), index=False)
@@ -351,6 +355,12 @@ def cmd_actions(args):
         last = log.iloc[-1] if len(log) else {"score_A": 0, "score_B": 0}
         print(f"[{sid}] {len(touches)} touches, {len(rallies)} rallies, score A {last['score_A']} - {last['score_B']} B"
               f" -> {sp.out('ball_rallies.csv')}")
+        if args.render:
+            from .render import render_actions
+
+            video = render_actions(game.video_for(sid), inputs[sid]["meta"], touches, log,
+                                   pd.read_csv(sp.work / "balls_vballnet.csv"), sp.out("ball_actions.mp4"))
+            print(f"[{sid}] video -> {video}")
 
 
 def stage_label(args, set_id: str):
@@ -477,6 +487,7 @@ def main(argv=None):
     ca.add_argument("--threads", type=int, default=6, help="CPU threads for the ball network")
     ac = stage_parser("actions", "learned touch actions, rallies and score from the ball alone (no calibration)",
                       cmd_actions)
+    ac.add_argument("--render", action="store_true", help="also cut a video of the rallies with touches and score")
     ac.add_argument("--holdout", action="store_true", help="predict each set with a model that never saw its labels")
     stage_parser("label", "label touches with one key each (training data for actions)", per_set(stage_label))
     stage_parser("merge", "combine all analysed sets into the match stat sheet", cmd_merge, sets_opt=False)
