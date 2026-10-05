@@ -72,6 +72,38 @@ Game-wide setting overrides go into `game.json` under `"settings"`; `--settings 
 
 `theia run` does all four. Stages can be re-run on their own; `analyze` takes seconds.
 
+### Learned actions from the ball alone (`theia actions`)
+
+The fastest path to rallies and a score. It needs no calibration and no player detection,
+only the VballNet ball pass (`theia candidates`, ~1 h per set on CPU):
+
+```bash
+theia candidates 2026-09-27_match              # ball pass + touch candidates per set
+theia label 2026-09-27_match set3              # optional: hand-label touches (worth 3 sheet labels each)
+theia actions 2026-09-27_match                 # output/<game>/<set>_ball_{rallies,touches,stats}.csv
+theia actions 2026-09-27_match --holdout       # honest numbers: each set predicted by a model that never saw it
+```
+
+- Every candidate is seen two ways: image crops around the ball (frozen MobileNet features)
+  and the ball's trajectory over ±1 s. Each view gets ~62% of touch types; the two combined
+  get ~66%.
+- A rally grammar (serve > reception > set > attack > block/dig ...) decodes action **and**
+  team together. That lifts team accuracy from 83% to 90%.
+- A rally's winner is the team that serves next.
+- Training data is every labelled set of the game: hand labels
+  (`input/<game>/<set>_touch_labels.csv`) plus contact-sheet labels
+  (`work/<game>/<set>/labelsheets/ai_labels*.csv`).
+- Stats are per team (players need `detect`).
+
+Measured on set 5 (first half, 14 rallies, model never saw it):
+
+| | ball-only `actions` | 09-27 heuristic pipeline |
+|---|---|---|
+| rallies found / phantom | 14/14, 0 | 31 detected |
+| serving team / winner right | 14/14, 14/14 | – |
+| score | A6–B8 (exact) | A8–B22 |
+| touches: right action + team | 63% aligned per rally (41% within ±0.5 s) | 15% |
+
 ### Player identity (object permanence)
 
 The tracker restarts players under new IDs after every occlusion or exit. `identity.py` links
@@ -90,6 +122,40 @@ Name the slots by hand for perfect labels (`theia roster out --court court.json`
 - **Point**: on a floor landing, if the ball lands in, the team on that side loses the point. If it lands out, the team that touched it last loses.
 - **Credits**: an unreturned serve, or one the receiver couldn't keep in play, is an **ace**. A serve that is out or in the net is a **service error**. An attack that wins the point is a **kill**. A blocker whose block ends the rally on the attacker's side gets a **block point**, and the attacker gets an **attack error**. An attack out or into the net is an **attack error**. Anything else lost on a touch is an **error** for the last toucher.
 - **Player points** = kills + aces + block points.
+
+## Recording for better results
+
+What the current footage (GoPro, ~2.3 m high, behind one endline) limits, measured on set 5:
+
+- **Far team:** 23% of their touches produce no ball candidate (near team: 11%), and 13% get
+  the wrong team. Far serves fly straight at the camera, so they barely change direction in
+  the image.
+- **Depth at the net:** attack and block (often <0.2 s apart) blur into one candidate.
+  Attack vs set is the largest confusion, because from behind the endline the ball's height
+  and depth are ambiguous.
+- **Players:** the near server is out of frame, far jersey numbers are unreadable, and
+  player detection costs ~5 h per set on CPU.
+
+In order of value:
+
+1. **Raise the camera to 4–6 m** (extension tripod, gallery or balcony), still centred
+   behind an endline, and frame the area behind the far endline *and* the near server.
+   This cuts occlusion of the far team, the main error source.
+2. **A second camera behind the other endline.** Each team is then the "near" team in one
+   view, where recall is 89–95% instead of 77–80%. You also get jersey numbers on backs
+   and triangulated 3-D ball heights (set vs attack vs free ball, in/out). Sync the two
+   from the audio (the whistle detector already exists). Alternative: one elevated
+   side-on camera at the net line (net crossings and blocks become lateral motion, team is
+   left/right). But side-on hides numbers and squeezes the far sideline.
+3. **Camera settings:** 1080p **60 fps** (an attack→block is 3 frames at 30 fps), fast
+   shutter if available (sharper ball), **Linear lens** (no fisheye), **stabilisation off**
+   (it moves the frame and breaks the calibration), audio on.
+4. **Keep the camera still within a video**, and note when it moves (side change), so each
+   piece needs one calibration.
+5. **Write down the set scores**, or photograph the scoresheet: free ground truth for every
+   set. **Hand-label one more set** (`theia label`, a few hundred touches): measured +6 pts
+   touch-type accuracy from ~200 labels, more than any model change tried.
+6. **A GPU** (or a cloud box for `detect`) makes player-level stats practical on every set.
 
 ## Known limitations (read before trusting the numbers)
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from dataclasses import replace
 import json
 import sys
 
@@ -267,7 +268,9 @@ def stage_candidates(args, set_id: str):
     if not balls_csv.exists():
         detect_ball(video, balls_csv, start, end, threads=args.threads)
     ball = build_ball_track(pd.read_csv(balls_csv), start, end, H, fps, s)
-    contacts = detect_contacts(ball, start, fps, H, pd.DataFrame(), court, s)
+    # a lower bar than analyze's contacts: the action classifier weeds out non-touches well,
+    # a touch without a candidate is lost for good
+    contacts = detect_contacts(ball, start, fps, H, pd.DataFrame(), court, replace(s, contact_dv=s.candidate_dv))
     out = pd.DataFrame([vars(c) for c in contacts])
     # keep only candidates inside likely rallies (whistle + fast ball flight): warm-up, timeouts
     # and balls knocked back to the server are not worth labelling
@@ -295,7 +298,14 @@ def stage_candidates(args, set_id: str):
         out = out.assign(in_rally=inside)
         print(f"[{set_id}] {int(inside.sum())} of {len(out)} candidates fall inside {len(wins)} likely rallies")
         out = out[inside]
-    out.to_csv(sp.work / "candidates.csv", index=False)
+    prev = sp.work / "candidates.csv"
+    if prev.exists() and len(out):  # keep every earlier candidate: labels refer to their frames
+        old = pd.read_csv(prev)
+        sep = int(round(s.contact_min_sep_s * fps))
+        near = np.abs(out.frame.to_numpy()[:, None] - old.frame.to_numpy()[None]).min(1) < sep
+        out = pd.concat([old, out[~near]], ignore_index=True).sort_values("frame")
+        print(f"[{set_id}] kept {len(old)} earlier candidates, added {int((~near).sum())}")
+    out.to_csv(prev, index=False)
     meta = sp.work / "meta.json"
     if not meta.exists():
         meta.write_text(json.dumps({"video": video, "fps": fps, "width": W, "height": H, "start": start, "end": end}))

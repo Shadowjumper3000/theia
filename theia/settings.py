@@ -93,6 +93,7 @@ class Settings:
     contact_dv: float = 0.25  # min velocity change, in frame heights per second
     contact_min_angle_deg: float = 20.0
     contact_min_sep_s: float = 0.25
+    candidate_dv: float = 0.15  # `theia candidates` bar: +4 pts of true touches covered, +25% candidates
     reach_above_head: float = 0.6  # expand player box upward by this fraction of its height
     reach_side: float = 0.25
 

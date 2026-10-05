@@ -296,9 +296,12 @@ def set_inputs(game, set_id: str) -> dict:
     meta = json.loads((sp.work / "meta.json").read_text())
     cands = pd.read_csv(sp.work / "candidates.csv").sort_values("frame").drop_duplicates("frame").reset_index(drop=True)
     sheets = sp.work / "labelsheets"
-    if not (sheets / "index.csv").exists():
-        make_sheets(game.video_for(set_id), cands, meta["fps"], sheets)
     feats = sp.work / "features.pkl"
+    stale = not (sheets / "index.csv").exists() or set(pd.read_csv(sheets / "index.csv").frame) != set(cands.frame)
+    if stale:  # new candidates: re-cut every sheet (labels refer to frames, not sheet rows)
+        print(f"[{set_id}] cutting contact sheets for {len(cands)} candidates")
+        make_sheets(game.video_for(set_id), cands, meta["fps"], sheets)
+        feats.unlink(missing_ok=True)
     if not feats.exists():
         build_features(sheets)[["frame", "x"]].to_pickle(feats)
     img = pd.read_pickle(feats).drop_duplicates("frame")
