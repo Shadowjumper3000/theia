@@ -19,3 +19,28 @@ def test_grammar_overrides_a_shaky_team_call():
 
 def test_empty_rally():
     assert decode_rally(np.zeros((0, len(TOUCHES))), np.zeros(0)) == ([], [])
+
+
+def _touches(rows):
+    import pandas as pd
+    return pd.DataFrame(rows, columns=["frame", "rally_seq", "decoded", "decoded_team"])
+
+
+def test_winner_is_the_next_server():
+    from theia.actions import rallies_from_touches
+    t = _touches([(0, 0, "serve", "A"), (30, 0, "reception", "B"), (60, 0, "attack", "B"),
+                  (900, 1, "serve", "B"), (930, 1, "reception", "A"),
+                  (1800, 2, "reception", "B")])  # far serve missed: the reception opens the rally
+    r = rallies_from_touches(t, fps=30)
+    assert [x.serving_team for x in r] == ["A", "B", "A"]
+    assert [x.winner for x in r] == ["B", "A", None]
+    assert r[2].touches[0].action == "serve"
+
+
+def test_labelled_point_only_fills_unknown_winners():
+    import pandas as pd
+    from theia.actions import rallies_from_touches
+    t = _touches([(0, 0, "serve", "A"), (900, 1, "serve", "A")])
+    points = pd.DataFrame({"frame": [100, 1000], "team": ["B", "B"]})
+    r = rallies_from_touches(t, fps=30, points=points)
+    assert [x.winner for x in r] == ["A", "B"]  # next serve beats the key press; last rally from the label

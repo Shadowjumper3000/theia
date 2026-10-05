@@ -310,6 +310,39 @@ def stage_fix_teams(args, set_id: str):
     fix_teams(game.video_for(set_id), game.root / f"{set_id}_touch_labels.csv", fps)
 
 
+def cmd_actions(args):
+    """Learned touch actions for whole sets from the ball alone: one model trained on every
+    labelled set of the game (hand labels weigh more than contact-sheet labels), then the
+    rally grammar, then rallies and a score from the serve sequence. Team-level stats only."""
+    from .actions import run_set, set_inputs, train_game
+    from .stats import player_stats, rally_log, touch_log
+
+    game = Game.open(args.game)
+    s = _settings(game, args.settings)
+    inputs = {}
+    for sid in game.sets():
+        if (game.set(sid).work / "candidates.csv").exists():
+            inputs[sid] = set_inputs(game, sid)
+    wanted = _sets(args)
+    shared = None if args.holdout else train_game(inputs)
+    for sid in wanted:
+        if sid not in inputs:
+            print(f"[{sid}] no candidates yet: `theia candidates {game.id} {sid}`")
+            continue
+        model = shared or train_game({k: v for k, v in inputs.items() if k != sid})
+        touches, rallies = run_set(model, inputs[sid], s)
+        fps = inputs[sid]["meta"]["fps"]
+        sp = game.set(sid)
+        touches.assign(time_s=(touches.frame / fps).round(2)).to_csv(sp.out("ball_touches.csv"), index=False)
+        log = rally_log(rallies, fps)
+        log.to_csv(sp.out("ball_rallies.csv"), index=False)
+        player_stats(rallies).to_csv(sp.out("ball_stats.csv"), index=False)
+        touch_log(rallies, fps).to_csv(sp.out("ball_touch_log.csv"), index=False)
+        last = log.iloc[-1] if len(log) else {"score_A": 0, "score_B": 0}
+        print(f"[{sid}] {len(touches)} touches, {len(rallies)} rallies, score A {last['score_A']} - {last['score_B']} B"
+              f" -> {sp.out('ball_rallies.csv')}")
+
+
 def stage_label(args, set_id: str):
     import pandas as pd
 
@@ -432,6 +465,9 @@ def main(argv=None):
     ca = stage_parser("candidates", "ball-only pass: touch candidates to label (no calibration needed)",
                       per_set(stage_candidates))
     ca.add_argument("--threads", type=int, default=6, help="CPU threads for the ball network")
+    ac = stage_parser("actions", "learned touch actions, rallies and score from the ball alone (no calibration)",
+                      cmd_actions)
+    ac.add_argument("--holdout", action="store_true", help="predict each set with a model that never saw its labels")
     stage_parser("label", "label touches with one key each (training data for actions)", per_set(stage_label))
     stage_parser("merge", "combine all analysed sets into the match stat sheet", cmd_merge, sets_opt=False)
 

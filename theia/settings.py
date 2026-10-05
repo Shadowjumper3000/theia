@@ -120,6 +120,9 @@ class Settings:
     block_zone_m: float = 1.5  # touch this close to the net right after an opponent's attack is a block
     bounce_radius_m: float = 2.5  # server bouncing the ball before serving
     line_tolerance_m: float = 0.05
+    # --- learned actions (`theia actions`, ball-only) ---
+    action_touch_threshold: float = 0.5  # classifier P(touch) to keep a candidate
+    action_rally_gap_s: float = 4.0  # kept touches further apart than this start a new rally
 
     @classmethod
     def load(cls, path: str | Path | None) -> "Settings":

@@ -2,10 +2,12 @@
 
 Each candidate is seen as five images: a full-court thumbnail at the contact moment (who is
 where) and four crops around the ball at -0.33, -0.13, 0 and +0.2 s (the motion of the
-touch). A pretrained ImageNet network (frozen) turns each image into a feature vector; a
-small classifier on the concatenated features predicts
+touch). A pretrained ImageNet network (frozen) turns each image into a feature vector. A
+second view is the ball's trajectory around the touch. Classifiers on both predict
   action: no-touch / serve / reception / set / attack / block / dig / free-ball
   team:   A (near the camera) / B (far), for touches.
+A rally grammar then decodes action and team together, and the serve sequence gives each
+rally's winner. Everything works from the ball alone: no calibration, no player detection.
 Training images are cut straight from the labelling contact sheets (labelsheets.py), so no
 video has to be decoded again.
 """
@@ -73,38 +75,110 @@ def build_features(sheet_dir: Path, labels: pd.DataFrame | None = None, feat: Fe
     return df
 
 
-def _matrix(df: pd.DataFrame) -> np.ndarray:
-    return np.stack(df.x.to_list())
+# ---------------------------------------------------------------- ball trajectory
+
+TRAJ_OFFSETS_S = (-1.0, -0.6, -0.4, -0.25, -0.13, -0.06, 0.0, 0.06, 0.13, 0.25, 0.4, 0.6, 1.0)
 
 
-def train(df: pd.DataFrame):
-    """Returns (action model, team model), scikit-learn pipelines."""
-    from sklearn.linear_model import LogisticRegression
-    from sklearn.pipeline import make_pipeline
-    from sklearn.preprocessing import StandardScaler
+def trajectory_features(candidates: pd.DataFrame, balls: pd.DataFrame, meta: dict) -> np.ndarray:
+    """Per candidate: where the ball is (relative to the contact, in frame units) around the
+    touch, which offsets saw no ball, and the candidate's own position, kind, speed change and
+    spacing to its neighbours. A serve, a set and an attack leave very different flights."""
+    fps, W, H = meta["fps"], meta["width"], meta["height"]
+    b = balls.groupby("frame")[["x", "y"]].first()
+    n = int(max(b.index.max(), candidates.frame.max())) + int(2 * fps)
+    xy = np.full((n, 2), np.nan)
+    xy[b.index.to_numpy()] = b[["x", "y"]].to_numpy() / [W, H]
+    # 5-frame NaN-mean, so one missed detection does not blank an offset
+    ok = np.isfinite(xy[:, 0]).astype(float)
+    k = np.ones(5)
+    cnt = np.convolve(ok, k, "same")
+    mean = np.stack([np.convolve(np.nan_to_num(xy[:, j]), k, "same") for j in (0, 1)], 1) / np.maximum(cnt, 1)[:, None]
+    mean[cnt == 0] = np.nan
 
-    d = df[df.label.isin(ACTIONS)]
-    action = make_pipeline(StandardScaler(), LogisticRegression(max_iter=3000, C=0.05, class_weight="balanced"))
-    action.fit(_matrix(d), d.label)
-    t = d[(d.label != "no-touch") & d.team.isin(["A", "B"])]
-    team = make_pipeline(StandardScaler(), LogisticRegression(max_iter=3000, C=0.05, class_weight="balanced"))
-    team.fit(_matrix(t), t.team)
-    return action, team
+    fr = candidates.frame.to_numpy()
+    c = np.array([_xy(v) for v in candidates.image_xy]) / [W, H]
+    idx = np.clip(np.round(fr[:, None] + np.array(TRAJ_OFFSETS_S)[None] * fps).astype(int), 0, n - 1)
+    rel = mean[idx] - c[:, None, :]
+    miss = np.isnan(rel).any(2).astype(float)
+    gap = np.diff(fr) / fps
+    prev = np.minimum(np.r_[30.0, gap], 30)
+    nxt = np.minimum(np.r_[gap, 30.0], 30)
+    extra = np.column_stack([c, np.log1p(candidates.dv.to_numpy()), (candidates.kind == "floor").to_numpy(),
+                             prev / 30, nxt / 30, np.log1p(prev), np.log1p(nxt)])
+    return np.hstack([np.nan_to_num(rel).reshape(len(fr), -1), miss, extra]).astype(np.float32)
 
 
-def predict(models, df: pd.DataFrame) -> pd.DataFrame:
-    action, team = models
-    X = _matrix(df)
-    pa = action.predict_proba(X)
-    out = df[["frame"]].copy()
-    out["action"] = action.classes_[pa.argmax(1)]
-    out["action_p"] = pa.max(1)
-    out["p_touch"] = 1 - pa[:, list(action.classes_).index("no-touch")]
-    pt = team.predict_proba(X)
-    out["team"] = team.classes_[pt.argmax(1)]
-    out["team_p"] = pt.max(1)
-    out["p_a"] = pt[:, list(team.classes_).index("A")]
-    return out
+def _xy(v) -> tuple[float, float]:
+    x, y = (float(t) for t in str(v).strip("()").split(","))
+    return x, y
+
+
+# ---------------------------------------------------------------- model
+
+class ActionModel:
+    """Two views of a candidate, combined by geometric mean of their class probabilities:
+    image features (frozen MobileNet, PCA, logistic regression) and the ball trajectory
+    (gradient-boosted trees). Each alone gets ~62% of touch types on hand labels, together
+    ~66%; the trajectory view is the one that tells a touch from a non-touch."""
+
+    def __init__(self, n_pca: int = 256):
+        self.n_pca = n_pca
+
+    def fit(self, img: np.ndarray, traj: np.ndarray, label: np.ndarray, team: np.ndarray,
+            weight: np.ndarray) -> "ActionModel":
+        from sklearn.decomposition import PCA
+        from sklearn.ensemble import HistGradientBoostingClassifier
+        from sklearn.linear_model import LogisticRegression
+        from sklearn.pipeline import make_pipeline
+        from sklearn.preprocessing import StandardScaler
+
+        self.pca = make_pipeline(StandardScaler(), PCA(min(self.n_pca, len(img) - 1), random_state=0)).fit(img)
+        z = self.pca.transform(img)
+        lr = lambda: make_pipeline(StandardScaler(), LogisticRegression(max_iter=3000, C=0.05, class_weight="balanced"))
+        hgb = lambda: HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, class_weight="balanced",
+                                                     random_state=0)
+        self.act_img = lr().fit(z, label, logisticregression__sample_weight=weight)
+        self.act_traj = hgb().fit(traj, label, sample_weight=weight)
+        t = (label != "no-touch") & np.isin(team, ["A", "B"])
+        self.team_img = lr().fit(z[t], team[t], logisticregression__sample_weight=weight[t])
+        self.team_traj = hgb().fit(np.hstack([traj, z[:, :32]])[t], team[t], sample_weight=weight[t])
+        self.classes = list(self.act_img.classes_)
+        return self
+
+    def predict(self, frames: np.ndarray, img: np.ndarray, traj: np.ndarray) -> tuple[pd.DataFrame, np.ndarray]:
+        """Per candidate: action, p_touch, p_a; plus the (n, len(TOUCHES)) touch-type probabilities."""
+        z = self.pca.transform(img)
+        pa = np.sqrt(self.act_img.predict_proba(z) * self.act_traj.predict_proba(traj))
+        pa /= pa.sum(1, keepdims=True)
+        pt = np.sqrt(self.team_img.predict_proba(z) * self.team_traj.predict_proba(np.hstack([traj, z[:, :32]])))
+        p_a = pt[:, list(self.team_img.classes_).index("A")] / pt.sum(1)
+        out = pd.DataFrame({"frame": frames, "action": np.array(self.classes)[pa.argmax(1)], "action_p": pa.max(1),
+                            "p_touch": 1 - pa[:, self.classes.index("no-touch")], "p_a": p_a})
+        touch = pa[:, [self.classes.index(a) if a in self.classes else 0 for a in TOUCHES]]
+        return out, touch / touch.sum(1, keepdims=True).clip(1e-9)
+
+
+# ---------------------------------------------------------------- labels
+
+HUMAN_WEIGHT = 3.0  # a hand label counts this many AI (contact-sheet) labels: +6 pts touch type in CV
+
+
+def load_labels(human_csv: Path, sheet_dir: Path) -> pd.DataFrame:
+    """frame, label, team, weight: hand labels where they exist, AI sheet labels elsewhere."""
+    parts = []
+    if human_csv.exists():
+        h = pd.read_csv(human_csv)
+        h = h[h.label.isin(ACTIONS)].drop_duplicates("frame", keep="last")
+        parts.append(h[["frame", "label", "team"]].assign(weight=HUMAN_WEIGHT))
+    ai = sorted(sheet_dir.glob("ai_labels*.csv"))
+    if ai:
+        a = pd.concat([pd.read_csv(f) for f in ai]).drop_duplicates("frame", keep="last")
+        a = a[a.label.isin(ACTIONS)]
+        if parts:
+            a = a[~a.frame.isin(parts[0].frame)]
+        parts.append(a[["frame", "label", "team"]].assign(weight=1.0))
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["frame", "label", "team", "weight"])
 
 
 # ---------------------------------------------------------------- rally grammar
@@ -122,7 +196,9 @@ _GRAMMAR = {
     ("dig", "set", True): 1.0, ("dig", "attack", True): 0.3, ("dig", "free-ball", True): 0.3, ("dig", "dig", False): 0.2,
     ("free-ball", "dig", False): 1.0, ("free-ball", "reception", False): 0.3,
 }
-_START = {"serve": 1.0, "reception": 0.2, "dig": 0.1}  # a sequence may begin after a missed serve
+# a rally opens after seconds of silence with a serve, or with the reception of a serve the
+# candidates missed (far serves fly straight at the camera and barely change direction)
+_START = {"serve": 1.0, "reception": 0.5, "dig": 0.01}
 
 
 def decode_rally(probs: np.ndarray, p_a: np.ndarray, floor: float = 1e-3) -> tuple[list[str], list[str]]:
@@ -152,16 +228,13 @@ def decode_rally(probs: np.ndarray, p_a: np.ndarray, floor: float = 1e-3) -> tup
     return [a for a, _ in seq], [t for _, t in seq]
 
 
-def decode_touches(pred: pd.DataFrame, action_model, X: np.ndarray, fps: float, gap_s: float = 4.0,
+def decode_touches(pred: pd.DataFrame, touch_p: np.ndarray, fps: float, gap_s: float = 4.0,
                    touch_threshold: float = 0.5) -> pd.DataFrame:
     """Keep likely touches, split them into rallies at gaps, decode each with the grammar
     (adds `decoded` action and `decoded_team`)."""
-    classes = list(action_model.classes_)
-    proba = action_model.predict_proba(X)
     keep = pred.p_touch.to_numpy() >= touch_threshold
     t = pred[keep].copy()
-    pt = proba[keep][:, [classes.index(a) if a in classes else 0 for a in TOUCHES]]
-    pt = pt / pt.sum(1, keepdims=True).clip(1e-9)
+    pt = touch_p[keep]
     t["rally_seq"] = (t.frame.diff().fillna(0) > gap_s * fps).cumsum()
     t["decoded"] = ""
     t["decoded_team"] = ""
@@ -170,3 +243,91 @@ def decode_touches(pred: pd.DataFrame, action_model, X: np.ndarray, fps: float, 
         t.iloc[idx, t.columns.get_loc("decoded")] = acts
         t.iloc[idx, t.columns.get_loc("decoded_team")] = teams
     return t
+
+
+def rallies_from_touches(touches: pd.DataFrame, fps: float, points: pd.DataFrame | None = None,
+                         max_gap_s: float = 90.0) -> list:
+    """Ball-only rallies (no calibration, no player identity: credits go to the team).
+    A touch group is a rally if it opens with a serve (or a reception: the serve was missed).
+    The winner is the team that serves the next rally, the one cue that survives a missed
+    landing (and more reliable than a hand-pressed point key, which is easily mixed up with
+    "landed on the near side"); labelled points only decide rallies with no next serve."""
+    from .events import Rally, Touch, credit_rally
+    from .court import other
+
+    rallies = []
+    for _, g in touches.groupby("rally_seq"):
+        first, team = g.decoded.iloc[0], g.decoded_team.iloc[0]
+        if first not in ("serve", "reception"):
+            continue
+        serving = team if first == "serve" else other(team)
+        ts = [Touch(int(r.frame), r.decoded_team, r.decoded_team, (float("nan"), float("nan")), r.decoded)
+              for r in g.itertuples()]
+        if first == "reception":
+            ts.insert(0, Touch(ts[0].frame, serving, serving, ts[0].court_xy, "serve"))
+        rallies.append(Rally(len(rallies) + 1, serving, ts, int(g.frame.iloc[0]), int(g.frame.iloc[-1]), "ball"))
+    for r, nxt in zip(rallies, rallies[1:] + [None]):
+        if nxt is not None and (nxt.start_frame - r.end_frame) / fps <= max_gap_s:
+            r.winner = nxt.serving_team
+            r.end_reason = "next serve"
+        if r.winner is None and points is not None and len(points):
+            hi = nxt.start_frame if nxt is not None else r.end_frame + int(max_gap_s * fps)
+            p = points[(points.frame >= r.start_frame) & (points.frame < hi)]
+            if len(p):
+                r.winner = p.team.iloc[-1]
+                r.end_reason = "labelled"
+        if r.winner:
+            credit_rally(r)
+        else:
+            r.note = "outcome unknown"
+    return rallies
+
+
+# ---------------------------------------------------------------- per set / per game
+
+def set_inputs(game, set_id: str) -> dict:
+    """A set's candidates with image + trajectory features and labels. Builds the contact
+    sheets and image features on first use (sheets need one pass over the video)."""
+    import json
+
+    from .labelsheets import make_sheets
+
+    sp = game.set(set_id)
+    meta = json.loads((sp.work / "meta.json").read_text())
+    cands = pd.read_csv(sp.work / "candidates.csv").sort_values("frame").drop_duplicates("frame").reset_index(drop=True)
+    sheets = sp.work / "labelsheets"
+    if not (sheets / "index.csv").exists():
+        make_sheets(game.video_for(set_id), cands, meta["fps"], sheets)
+    feats = sp.work / "features.pkl"
+    if not feats.exists():
+        build_features(sheets)[["frame", "x"]].to_pickle(feats)
+    img = pd.read_pickle(feats).drop_duplicates("frame")
+    cands = cands.merge(img, on="frame")
+    traj = trajectory_features(cands, pd.read_csv(sp.work / "balls_vballnet.csv"), meta)
+    labels = load_labels(game.root / f"{set_id}_touch_labels.csv", sheets)
+    lab = cands[["frame"]].merge(labels, on="frame", how="left")
+    points = pd.DataFrame(columns=["frame", "team"])
+    human = game.root / f"{set_id}_touch_labels.csv"
+    if human.exists():
+        h = pd.read_csv(human)
+        points = h[h.label == "point"][["frame", "team"]]
+    return {"meta": meta, "frames": cands.frame.to_numpy(), "img": np.stack(cands.x.to_list()), "traj": traj,
+            "label": lab.label.to_numpy(), "team": lab.team.to_numpy(), "weight": lab.weight.to_numpy(),
+            "points": points}
+
+
+def train_game(inputs: dict[str, dict]) -> ActionModel:
+    """One model over every labelled candidate of the given sets."""
+    ok = {s: d["label"].astype(object) == d["label"].astype(object) for s, d in inputs.items()}  # not NaN
+    cat = lambda key: np.concatenate([d[key][ok[s]] for s, d in inputs.items()])
+    if sum(m.sum() for m in ok.values()) == 0:
+        raise SystemExit("no labelled touches yet: `theia label` a set, or add contact-sheet labels")
+    return ActionModel().fit(cat("img"), cat("traj"), cat("label").astype(str), cat("team").astype(object).astype(str),
+                             cat("weight").astype(float))
+
+
+def run_set(model: ActionModel, d: dict, s) -> tuple[pd.DataFrame, list]:
+    """Touches (decoded) and rallies for one set."""
+    pred, touch_p = model.predict(d["frames"], d["img"], d["traj"])
+    touches = decode_touches(pred, touch_p, d["meta"]["fps"], s.action_rally_gap_s, s.action_touch_threshold)
+    return touches, rallies_from_touches(touches, d["meta"]["fps"], d["points"])
