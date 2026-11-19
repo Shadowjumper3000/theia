@@ -169,8 +169,12 @@ def load_labels(human_csv: Path, sheet_dir: Path) -> pd.DataFrame:
     parts = []
     if human_csv.exists():
         h = pd.read_csv(human_csv)
-        h = h[h.label.isin(ACTIONS)].drop_duplicates("frame", keep="last")
-        parts.append(h[["frame", "label", "team"]].assign(weight=HUMAN_WEIGHT))
+        h = h[h.label.isin(ACTIONS)].drop_duplicates("frame", keep="last").sort_values("frame")
+        # labels of one touch (same label and team, clips overlapping) share a single hand label's weight
+        t = h.time_s if "time_s" in h else h.frame / 30.0
+        new = (h.label.ne(h.label.shift()) | h.team.astype(str).ne(h.team.astype(str).shift()) | (t.diff() > 0.8)).cumsum()
+        h = h.assign(weight=HUMAN_WEIGHT / h.groupby(new).frame.transform("size"))
+        parts.append(h[["frame", "label", "team", "weight"]])
     ai = sorted(sheet_dir.glob("ai_labels*.csv"))
     if ai:
         a = pd.concat([pd.read_csv(f) for f in ai]).drop_duplicates("frame", keep="last")
@@ -298,6 +302,8 @@ def set_inputs(game, set_id: str) -> dict:
     sheets = sp.work / "labelsheets"
     feats = sp.work / "features.pkl"
     stale = not (sheets / "index.csv").exists() or set(pd.read_csv(sheets / "index.csv").frame) != set(cands.frame)
+    if stale and feats.exists() and not Path(game.video_for(set_id)).exists():
+        stale = False  # a set moved without its video (training data from another machine): use its features
     if stale:  # new candidates: re-cut every sheet (labels refer to frames, not sheet rows)
         print(f"[{set_id}] cutting contact sheets for {len(cands)} candidates")
         make_sheets(game.video_for(set_id), cands, meta["fps"], sheets)

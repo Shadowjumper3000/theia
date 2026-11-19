@@ -1,0 +1,283 @@
+"""Hype clips: score each rally from `theia actions` by how loud, fast and violent it is, and
+cut the best ones from the source video.
+
+Per attack of the chosen team (see rally_signals), four signals, each turned into a percentile
+across the match (so no absolute thresholds depend on the camera or the microphone): impact
+volume above the ambient level, ball speed after the hit, speed change at the hit, rally length.
+"""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+WEIGHTS = {"volume": 0.25, "speed": 0.25, "spike": 0.25, "length": 0.1}
+KILL_BONUS = 0.15  # the attack ended the rally: a point, not a part of a rally
+_WIN_S = 0.05
+
+
+def loudness_db(audio: np.ndarray, sr: int) -> np.ndarray:
+    """RMS level in dB per 50 ms window."""
+    n = int(sr * _WIN_S)
+    w = audio[: len(audio) // n * n].reshape(-1, n)
+    return 20 * np.log10(np.sqrt((w ** 2).mean(1)) + 1e-6)
+
+
+def ball_speed(balls: pd.DataFrame, fps: float, frame_h: int) -> pd.Series:
+    """Ball speed per frame in frame heights per frame, from consecutive-frame detections.
+    A 3-frame median drops one-frame detector jumps, which would otherwise be the "fastest" moment."""
+    b = balls.groupby("frame")[["x", "y"]].first()
+    d = b.diff()
+    gap = b.index.to_series().diff()
+    # a gap means a missed detection: only trust steps of at most 3 frames
+    v = np.hypot(d.x, d.y) / frame_h / gap.clip(lower=1)
+    return v[gap <= 3].dropna().rolling(3, center=True, min_periods=1).median()
+
+
+def _other(team: str) -> str:
+    return "B" if team == "A" else "A"
+
+
+def rally_signals(rallies: pd.DataFrame, touches: pd.DataFrame, cands: pd.DataFrame, speed: pd.Series,
+                  loud_db: np.ndarray, fps: float, team: str = "A") -> pd.DataFrame:
+    """One row per attack of `team` (a spike candidate), from ball_rallies.csv, ball_touches.csv and
+    candidates.csv (dv). Only points `team` won, and serves are not spikes. Signals of an attack:
+      spike   ball speed change at the touch
+      speed   ball speed in the half second after it (a hard drive, not a soft drop)
+      volume  the impact's loudness above the ambient level around it (the crowd alone is not a hit)
+      length  touches in the rally
+      kill    the attack was the rally's last touch (the point-winning spike)
+    `peak_s` is the impact. Rallies without an attack of the team give one `fallback` row on their fastest ball (used only if no attack exists at all)."""
+    dv = touches.merge(cands[["frame", "dv"]], on="frame", how="left")
+    # clips are points scored: rallies `team` won (winner is known from the next serve), at least 3 touches
+    if "winner" in rallies and (rallies.winner == team).any():
+        rallies = rallies[rallies.winner == team]
+    if (rallies.touches >= 3).any():
+        rallies = rallies[rallies.touches >= 3]
+    rows = []
+
+    def row(r, t_s, spike, fallback=False, kill=False):
+        f = int(t_s * fps)
+        w = lambda a, b: slice(max(0, int(a / _WIN_S)), int(b / _WIN_S) + 1)
+        post = speed[(speed.index >= f) & (speed.index <= f + 0.5 * fps)]
+        rows.append({"rally": r.rally, "start_s": r.start_s, "end_s": r.end_s, "touches": r.touches,
+                     "volume": loud_db[w(t_s - 0.1, t_s + 0.2)].max() - np.median(loud_db[w(t_s - 4, t_s + 4)]),
+                     "speed": post.max() if len(post) else 0.0, "spike": 0.0 if np.isnan(spike) else spike,
+                     "length": r.touches, "spike_s": t_s, "peak_s": t_s, "fallback": fallback, "kill": kill})
+
+    for r in rallies.itertuples():
+        a, b = int(r.start_s * fps), int(r.end_s * fps)
+        t = dv[(dv.frame >= a) & (dv.frame <= b)]
+        atk = t[(t.decoded == "attack") & (t.decoded_team == team) & (t.frame / fps - r.start_s >= 0.5)]
+        for x in atk.itertuples():
+            row(r, x.frame / fps, x.dv, kill=x.frame == t.frame.max())
+        if atk.empty:
+            sp = speed[(speed.index >= a) & (speed.index <= b)]
+            if len(sp):
+                row(r, sp.idxmax() / fps, 0.0, True)
+    return pd.DataFrame(rows)
+
+
+def rank_rallies(sig: pd.DataFrame) -> pd.DataFrame:
+    """Percentile of each signal across the rallies, weighted into `hype` (0-1), best first."""
+    if sig.empty:
+        return sig.assign(hype=[])
+    if "fallback" in sig and not sig.fallback.all():
+        sig = sig[~sig.fallback]  # a ball-speed guess never competes with a real attack
+    sig = sig.copy()
+    sig["hype"] = sum(w * sig[k].rank(pct=True) for k, w in WEIGHTS.items()) + KILL_BONUS * sig.get("kill", 0)
+    return sig.sort_values("hype", ascending=False, ignore_index=True)
+
+
+def score_rallies(rallies, touches, cands, speed, loud_db, fps, team: str = "A") -> pd.DataFrame:
+    return rank_rallies(rally_signals(rallies, touches, cands, speed, loud_db, fps, team))
+
+
+def score_parts(parts: list[dict], team: str = "A", audio_sr: int = 16000) -> pd.DataFrame:
+    """One ranking over all sets of a match. A part is {set, video, meta, rallies, touches, cands,
+    balls}; the result has a `set` column next to `rally`."""
+    from .audio import extract_audio
+
+    sig, offset = [], 0
+    for p in parts:
+        fps = p["meta"]["fps"]
+        loud = loudness_db(extract_audio(p["video"], 0.0, None, audio_sr), audio_sr)
+        sig.append(rally_signals(p["rallies"], p["touches"], p["cands"], ball_speed(p["balls"], fps, p["meta"]["height"]),
+                                 loud, fps, team).assign(set=p["set"]))
+        sig[-1]["match_rally"] = sig[-1].rally + offset  # numbering runs on across the match's videos
+        offset += int(p["rallies"].rally.max())
+    return rank_rallies(pd.concat(sig, ignore_index=True)) if sig else pd.DataFrame()
+
+
+def clip_window(start_s: float, end_s: float, peak_s: float, max_s: float, pad_s: float = 2.0,
+                tail_s: float = 2.5) -> tuple[float, float]:
+    """The point: serve to a moment after the last touch. A rally longer than max_s keeps its
+    ending (the point is decided there), starting max_s before it."""
+    a, b = max(0.0, start_s - pad_s), end_s + tail_s
+    if b - a > max_s:
+        a = b - max_s
+    return a, b
+
+
+def cut(video: str, a: float, b: float, out: Path, title: str = "") -> None:
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.2f}", "-t", f"{b - a:.2f}", "-i", str(video),
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-metadata", f"title={title}",
+                    str(out)], check=True)
+
+
+def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_s: float = 20.0,
+               team: str = "A") -> pd.DataFrame:
+    """The match's best rallies as separate clips (all sets of the match ranked together)."""
+    scored = score_parts(parts, team).drop_duplicates(["set", "rally"]).head(top)
+    video = {p["set"]: p["video"] for p in parts}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    wins = [clip_window(r.start_s, r.end_s, r.peak_s, max_s) for r in scored.itertuples()]
+    scored["clip_start_s"], scored["clip_end_s"] = zip(*wins) if wins else ([], [])
+    scored["file"] = [f"clip_{i:02d}_rally{r.match_rally}.mp4" for i, r in enumerate(scored.itertuples(), 1)]
+    scored["title"] = [f"{title} - rally {r.match_rally}" for r in scored.itertuples()]
+    old = out_dir / ".replaced"  # earlier clips are kept, not deleted
+    for f in out_dir.glob("clip_*.mp4"):
+        old.mkdir(exist_ok=True)
+        f.replace(old / f.name)
+    for r in scored.itertuples():
+        cut(video[r.set], r.clip_start_s, r.clip_end_s, out_dir / r.file, r.title)
+    scored.round(3).to_csv(out_dir / "clips.csv", index=False)
+    return scored
+
+
+# ---------------------------------------------------------------- music reel
+
+MUSIC_SR = 22050
+
+
+def music_dir() -> Path:
+    import os
+
+    from .paths import home
+
+    return Path(os.environ.get("THEIA_MUSIC") or home() / "data" / "music")
+
+
+def is_hype(path: Path, root: Path) -> bool:
+    """Labelled hype: the word in the folder path, or in the genre / comment / title / grouping tag."""
+    import json
+
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags", "-of", "json", str(path)],
+                         capture_output=True, text=True).stdout
+    tags = json.loads(out or "{}").get("format", {}).get("tags", {})
+    text = " ".join([*path.relative_to(root).parts, *(str(v) for v in tags.values())]).lower()
+    return "hype" in text
+
+
+def find_drop(audio: np.ndarray, sr: int = MUSIC_SR) -> dict:
+    """{drop_s, beat_s}: the bass drop (biggest jump of low-frequency level after a quieter
+    stretch, snapped to the sharpest bass onset) and the beat length from onset autocorrelation."""
+    from scipy.signal import butter, sosfilt
+
+    hop = int(sr * 0.02)
+    low = sosfilt(butter(4, 150, "low", fs=sr, output="sos"), audio)
+    bass = 20 * np.log10(np.sqrt((low[: len(low) // hop * hop].reshape(-1, hop) ** 2).mean(1)) + 1e-5)
+    k = lambda sec: int(sec / 0.02)
+    cs = np.r_[0, np.cumsum(bass)]
+    mean = lambda a, b: (cs[b] - cs[a]) / (b - a)
+    n = len(bass)
+    ts = np.arange(k(12), n - k(15))
+    jump = np.array([mean(t, t + k(2)) - mean(t - k(4), t) for t in ts])
+    t0 = int(ts[jump.argmax()])
+    lo, hi = t0 - k(0.5), t0 + k(0.5)
+    t0 = lo + int(np.diff(bass)[lo:hi].argmax()) + 1
+    # beat period: autocorrelation of the full-band onset envelope, 80-170 BPM
+    env = np.maximum(np.diff(20 * np.log10(np.abs(audio[: len(audio) // hop * hop].reshape(-1, hop)).mean(1) + 1e-5)), 0)
+    ac = np.correlate(env - env.mean(), env - env.mean(), "full")[len(env) - 1:]
+    lags = np.arange(int(60 / 170 / 0.02), int(60 / 80 / 0.02) + 1)
+    beat = lags[ac[lags].argmax()] * 0.02
+    return {"drop_s": t0 * 0.02, "beat_s": float(beat), "dur_s": len(audio) / sr}
+
+
+def pick_track(seed: str, lib: Path | None = None) -> dict | None:
+    """A random hype-labelled song from the library (stable per seed), with its drop and beat."""
+    import hashlib
+    import json
+    import random
+
+    from .audio import extract_audio
+    from .paths import home
+
+    lib = lib or music_dir()
+    songs = sorted(f for f in lib.rglob("*") if f.suffix.lower() in {".mp3", ".m4a", ".flac", ".wav", ".ogg", ".opus"}
+                   and is_hype(f, lib)) if lib.exists() else []
+    cache_f = home() / "work" / "music_analysis.json"
+    cache = json.loads(cache_f.read_text()) if cache_f.exists() else {}
+    random.Random(seed).shuffle(songs)
+    for f in songs:  # first song whose analysis fits a reel
+        key = f"{f}:{f.stat().st_mtime_ns}"
+        if key not in cache or "dur_s" not in cache[key]:
+            cache[key] = find_drop(extract_audio(f, 0.0, None, MUSIC_SR), MUSIC_SR)
+            cache_f.write_text(json.dumps(cache))
+        if cache[key]["drop_s"] >= 8 and cache[key]["dur_s"] - cache[key]["drop_s"] >= 32:  # room for the second half
+            return {"file": str(f), **cache[key]}
+    return None
+
+
+MIN_BEAT_S = 0.65  # songs faster than ~92 BPM are cut in half-time: slow, one beat per hit
+
+
+def plan_reel(scored: pd.DataFrame, beat_s: float, drop_s: float, target_s: float = 45.0
+              ) -> tuple[list[tuple[str, float, float]], float]:
+    """(segments, lead_s). A segment is (set, source start_s, length_s), 4 beats long, cut so its
+    impact lands on its third beat. Intensity builds: weaker moments first, the best one hits
+    exactly on the bass drop (lead_s into the song), then the strong ones, ending on the second best."""
+    while beat_s < MIN_BEAT_S:
+        beat_s *= 2
+    seg = 4 * beat_s
+    moments = []
+    for r in scored.itertuples():  # hype order
+        moments.append((r.hype, r.set, r.peak_s))
+    moments.sort(reverse=True)
+    kept = []  # attacks of one rally are seconds apart: keep a moment only if no better one is within a segment
+    for m in moments:
+        if all(m[1] != k[1] or abs(m[2] - k[2]) > seg for k in kept):
+            kept.append(m)
+    (_, bset, best), rest = kept[0], kept[1:]
+    n = max(0, min(int(target_s / seg) - 2, len(rest)))  # the best moment takes two segments
+    rest = sorted(rest[:n], key=lambda m: m[0])  # weakest first
+    n_pre = min(round(0.4 * n), int(drop_s / seg) - 1)  # the song must have room for the build-up
+    at = lambda st, impact: (st, impact - 2 * beat_s, seg)
+    plan = [at(st, m) for _, st, m in rest[:n_pre]] + [(bset, best - seg, seg), (bset, best, seg)]
+    plan += [at(st, m) for _, st, m in rest[n_pre:]]
+    return plan, (n_pre + 1) * seg
+
+
+def make_reel(parts: list[dict], out: Path, seed: str, title: str, target_s: float = 45.0,
+              team: str = "A") -> dict | None:
+    """30-60 s compilation of a match's hottest moments (across all its sets), cut on the beat of
+    a hype song so the best moment hits the bass drop. None without a hype-labelled song."""
+    track = pick_track(seed)
+    if track is None:
+        return None
+    scored = score_parts(parts, team)
+    if scored.empty:
+        return None
+    video = {p["set"]: p["video"] for p in parts}
+    plan, lead = plan_reel(scored, track["beat_s"], track["drop_s"], min(max(target_s, 30.0), 60.0))
+    total = sum(d for _, _, d in plan)
+    cuts = "".join(f"[{i}:v]setpts=PTS-STARTPTS,fps=30,scale=1280:720:force_original_aspect_ratio=decrease,"
+                   f"pad=1280:720:-1:-1,setsar=1[v{i}];" for i in range(len(plan)))
+    cmd = ["ffmpeg", "-y", "-v", "error"]
+    for st, a, d in plan:
+        cmd += ["-ss", f"{max(0.0, a):.3f}", "-t", f"{d:.3f}", "-i", str(video[st])]
+    cmd += ["-ss", f"{track['drop_s'] - lead:.3f}", "-t", f"{total:.3f}", "-i", track["file"]]
+    # the match's own sound stays in the mix (under the song) so hits and crowd are still heard
+    n = len(plan)
+    ga = "".join(f"[{i}:a]asetpts=PTS-STARTPTS,afade=t=in:d=0.03,afade=t=out:st={d - 0.03:.3f}:d=0.03[a{i}];"
+                 for i, (_, _, d) in enumerate(plan))
+    cmd += ["-filter_complex", cuts + "".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[v];" + ga
+            + "".join(f"[a{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1,volume=0.9[g];"
+            f"[{n}:a]volume=0.7,afade=t=in:d=0.3,afade=t=out:st={total - 1.5:.2f}:d=1.5[m];"
+            "[g][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]",
+            "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-metadata", f"title={title} hype reel", "-movflags", "+faststart", str(out)]
+    subprocess.run(cmd, check=True)
+    return {**track, "length_s": round(total, 1), "segments": len(plan), "sets": sorted({st for st, _, _ in plan})}

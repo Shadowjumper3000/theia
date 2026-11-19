@@ -44,3 +44,12 @@ def test_labelled_point_only_fills_unknown_winners():
     points = pd.DataFrame({"frame": [100, 1000], "team": ["B", "B"]})
     r = rallies_from_touches(t, fps=30, points=points)
     assert [x.winner for x in r] == ["A", "B"]  # next serve beats the key press; last rally from the label
+
+
+def test_overlapping_labels_of_one_touch_share_one_weight(tmp_path):
+    import pandas as pd
+    from theia.actions import HUMAN_WEIGHT, load_labels
+    pd.DataFrame({"frame": [100, 110, 120, 400], "time_s": [3.3, 3.7, 4.0, 13.3], "label": ["serve"] * 3 + ["set"],
+                  "team": ["A"] * 4}).to_csv(tmp_path / "l.csv", index=False)
+    w = load_labels(tmp_path / "l.csv", tmp_path).set_index("frame").weight
+    assert abs(w[[100, 110, 120]].sum() - HUMAN_WEIGHT) < 1e-9 and w[400] == HUMAN_WEIGHT

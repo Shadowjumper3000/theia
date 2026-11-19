@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Theia</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1c2330;--mut:#667085;--line:#e3e6ec;--acc:#2457d6;--a:#2457d6;--b:#d9531e;--ok:#17803d;--bad:#b42318}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1218;--card:#171b24;--fg:#e6e9ef;--mut:#8b93a3;--line:#262c39;--acc:#6b95ff;--a:#6b95ff;--b:#ff8a57;--ok:#4cc27b;--bad:#ff7b6e}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{display:flex;gap:16px;align-items:center;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+h1{font-size:16px;margin:0;letter-spacing:.04em}nav{display:flex;gap:4px}nav button{border:0;background:none;color:var(--mut);padding:6px 12px;border-radius:6px;cursor:pointer;font:inherit}
+nav button.on{background:var(--bg);color:var(--fg);font-weight:600}main{max-width:1280px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:14px}
+h2{font-size:14px;margin:0 0 10px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input,select,button.b{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+button.b{cursor:pointer}button.p{background:var(--acc);color:#fff;border-color:var(--acc)}button.b:disabled{opacity:.5;cursor:default}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mut);font-weight:600;font-size:12px;position:sticky;top:0;background:var(--card)}tr.sel{background:color-mix(in srgb,var(--acc) 14%,transparent)}
+tr.click{cursor:pointer}.sc{max-height:420px;overflow:auto}.mut{color:var(--mut)}.tag{padding:1px 7px;border-radius:9px;font-size:12px;background:var(--bg);border:1px solid var(--line)}
+.A{color:var(--a);font-weight:600}.B{color:var(--b);font-weight:600}.ok{color:var(--ok)}.bad{color:var(--bad)}
+.grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:14px}@media(max-width:900px){.grid{grid-template-columns:1fr}}
+video{width:100%;background:#000;border-radius:8px}.tiles{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.tile{background:var(--bg);border-radius:8px;padding:8px 14px;min-width:100px}.tile b{display:block;font-size:20px}
+pre{background:var(--bg);padding:10px;border-radius:8px;max-height:300px;overflow:auto;font-size:12px;margin:8px 0 0;white-space:pre-wrap}
+.tabs{display:flex;gap:4px;margin-bottom:8px}.tabs button{border:1px solid var(--line);background:none;color:var(--fg);padding:4px 10px;border-radius:6px;cursor:pointer}.tabs button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.keys{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:10px}.keys button{padding:10px 4px}
+.bar{height:6px;background:var(--bg);border-radius:3px;overflow:hidden;min-width:120px}.bar i{display:block;height:100%;background:var(--acc)}
+.hidden{display:none}details.m>summary,details.r>summary{cursor:pointer;padding:6px 0;list-style:none}details.m>summary::before,details.r>summary::before{content:"\25B8  ";color:var(--mut)}
+details[open].m>summary::before,details[open].r>summary::before{content:"\25BE  "}details.r{border-top:1px solid var(--line);padding:0 4px}details.r>.body{padding:6px 0 12px}
+.pill{padding:1px 8px;border-radius:9px;font-size:12px;background:var(--bg);border:1px solid var(--line)}svg.lead{width:100%;height:120px;background:var(--bg);border-radius:8px}
+</style></head><body>
+<header><h1>THEIA</h1>
+<nav id="nav"><button data-v="lib" class="on">Videos</button><button data-v="ana">Analytics</button><button data-v="lab">Label / train</button><button data-v="jobs">Jobs</button></nav>
+<span class="mut" id="stat"></span></header>
+<main>
+<section id="lib">
+ <div class="card"><h2>Add video</h2>
+  <div class="row"><input id="url" placeholder="Link: Google Photos album or direct video URL" style="flex:1;min-width:260px">
+   <select id="role1"><option value="game">game footage</option><option value="training">training footage</option></select>
+   <button class="b p" onclick="addLink()">Fetch link</button></div>
+  <div class="row" style="margin-top:8px"><input type="file" id="file" accept="video/*">
+   <select id="role2"><option value="game">game footage</option><option value="training">training footage</option></select>
+   <button class="b p" onclick="upload()">Upload</button><span id="up" class="mut"></span></div>
+ </div>
+ <div class="card"><div class="row"><h2 style="margin:0">Matches</h2>
+  <input id="q" placeholder="Search a game, team, date or video" style="flex:1;min-width:240px" oninput="q=this.value.toLowerCase();renderMatches();refresh()"></div>
+  <div id="matches" style="margin-top:10px"></div></div>
+ <div class="card"><h2>Videos</h2><div class="sc" style="max-height:none"><table id="libt"></table></div></div>
+</section>
+
+<section id="ana" class="hidden">
+ <div class="card"><div class="row"><b>Match</b><select id="asel" onchange="loadAna()"></select></div></div>
+ <div id="anabody"></div>
+</section>
+
+<section id="lab" class="hidden">
+ <div class="card"><div class="row"><b>Video</b><select id="lsel" onchange="labNext(-1)"></select>
+  <span id="lprog" class="mut"></span><span style="flex:1"></span>
+  <button class="b p" onclick="train()">Train + predict all videos</button></div>
+  <p class="mut" style="margin:8px 0 0">Watch the looped clip around each candidate touch and press one key. Near team (camera side) = letters, far team = digits.
+  Hand labels are what trains the action model.</p></div>
+ <div class="grid"><div class="card"><video id="lv" muted playsinline controls></video>
+   <div class="keys" id="keys"></div>
+   <div class="row" style="margin-top:8px"><button class="b" onclick="labUndo()">Undo last</button><button class="b" onclick="labNext(cur&&cur.frame!=null?cur.frame:-1)">Skip</button></div></div>
+  <div class="card"><h2>Keys</h2><div class="mut">s serve · r reception · t set · a attack · b block · d dig · f free ball (near team)<br>
+   1 serve · 2 reception · 3 set · 4 attack · 5 block · 6 dig · 7 free ball (far team)<br>n not a touch · space replay · backspace undo</div>
+   <div id="trainres"></div></div></div>
+</section>
+
+<section id="jobs" class="hidden"><div class="card"><h2>Jobs</h2><table id="jobt"></table><pre id="joblog" class="hidden"></pre></div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s),api=(p,o)=>fetch('/api'+p,o).then(r=>r.ok?r.json():r.text().then(t=>{throw t}));
+let sets=[],view='lib',cur=null,logJob=null,matches=[],q='',prevRun=0;
+$('#nav').onclick=e=>{if(e.target.dataset.v)show(e.target.dataset.v)};
+function show(v){view=v;document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('hidden',s.id!=v));
+ document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.v==v));if(v=='lib')loadMatches();if(v=='ana')anaInit();if(v=='lab')labNext(-1);if(v=='jobs')jobs()}
+const fmt=s=>{s=Math.round(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+async function refresh(){sets=await api('/sets');
+ ['lsel'].forEach(id=>{const el=$('#'+id),v=el.value;el.innerHTML=sets.map(s=>`<option value="${s.id}">${s.label}</option>`).join('');if(v&&sets.some(s=>s.id==v))el.value=v});
+ $('#libt').innerHTML='<tr><th>Video</th><th>Match</th><th>Role</th><th>Size</th><th>Range (s)</th><th>Candidates</th><th>Labels</th><th>Status</th><th></th></tr>'+sets.filter(s=>!q||(s.name+' '+s.label+' '+s.match_name).toLowerCase().includes(q)).map(s=>`<tr>
+ <td>${s.name}</td><td><input size="14" placeholder="e.g. DUWO07 vs WSV" value="${s.match_title||''}" onchange="setMatch('${s.id}',this.value).then(loadMatches)"></td><td><span class="tag">${s.role}</span></td><td>${s.size_mb??''} MB</td>
+ <td><input id="a_${s.id}" size="4" placeholder="start" value="${s.start&&s.fps?Math.round(s.start/s.fps):''}"> - <input id="b_${s.id}" size="4" placeholder="end" value="${s.end&&s.fps&&s.end<1e9?Math.round(s.end/s.fps):''}"></td>
+ <td>${s.candidates}</td><td>${s.labels}</td>
+ <td>${s.analysed?'<span class="ok">analysed</span>':s.candidates?'candidates':'<span class="mut">new</span>'}</td>
+ <td><button class="b p" onclick="run('${s.id}')">Run analysis</button> <a class="tag" href="/api/sets/${s.id}/xlsx">xlsx</a> <button class="b" onclick="go('lab','${s.id}')">Label</button></td></tr>`).join('')}
+function go(v,id){$('#lsel').value=id;show(v)}
+async function run(id){const a=parseFloat($('#a_'+id).value),b=parseFloat($('#b_'+id).value);
+ try{await api(`/sets/${id}/run`,{method:'POST',body:JSON.stringify({start_s:isNaN(a)?null:a,end_s:isNaN(b)?null:b,render:true})});show('jobs')}catch(e){alert(e)}}
+async function addLink(){try{await api('/link',{method:'POST',body:JSON.stringify({url:$('#url').value,role:$('#role1').value})});show('jobs')}catch(e){alert(e)}}
+function upload(){const f=$('#file').files[0];if(!f)return;const x=new XMLHttpRequest();
+ x.open('PUT',`/api/upload?name=${encodeURIComponent(f.name)}&role=${$('#role2').value}`);
+ x.upload.onprogress=e=>$('#up').textContent=Math.round(e.loaded/e.total*100)+'%';
+ x.onload=()=>{$('#up').textContent=x.status<300?'done':'failed: '+x.responseText;refresh()};x.send(f)}
+
+function setWinner(sid,w){return fetch('/api/sets/'+sid+'/winner',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({winner:w})})}
+async function setMatch(id,t){try{await api(`/sets/${id}/match`,{method:'PUT',body:JSON.stringify({title:t})})}catch(e){alert(e)}}
+const T=(m,k)=>k=='A'||k=='B'?m.teams[k]:k;
+async function loadMatches(){matches=await api('/matches');renderMatches();const sel=$('#asel'),v=sel.value;
+ sel.innerHTML=matches.map(m=>`<option value="${m.id}">${m.name}</option>`).join('');if(v&&matches.some(m=>m.id==v))sel.value=v}
+function renderMatches(){const list=matches.filter(m=>!q||(m.name+' '+m.teams.A+' '+m.teams.B+' '+m.videos.map(v=>v.label).join(' ')).toLowerCase().includes(q));
+ const open=new Set([...document.querySelectorAll('#matches details.m[open]')].map(d=>d.dataset.id));
+ $('#matches').innerHTML=list.length?list.map(m=>`<details class="m" data-id="${m.id}" ${open.has(m.id)?'open':''} ontoggle="if(this.open)openMatch('${m.id}')">
+  <summary><b>${m.name}</b> <span class="mut">${m.videos.length} videos, ${m.rallies} rallies</span> <span class="pill"><b>${m.games_decided?`${m.teams.A} ${m.games_A} : ${m.games_B} ${m.teams.B}`:'games unknown'}</b></span> <span class="mut">rallies counted ${m.score_A} - ${m.score_B}</span></summary>
+  <div class="body" id="mb_${m.id}"></div></details>`).join(''):'<div class="mut">No matches yet: give videos a match name in the Videos table below.</div>';
+ list.forEach(m=>{if(open.has(m.id))openMatch(m.id)})}
+function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b.dataset.done)return;b.dataset.done=1;
+ b.innerHTML=`<div class="tiles" style="margin:8px 0">${m.videos.map(v=>`<div class="tile"><span class="mut">${v.label.split(' - ').pop()}</span><b>${v.analysed?v.score_A+' - '+v.score_B:'not analysed'}</b><span class="mut">won by: <select onchange="setWinner('${v.id}',this.value).then(loadMatches)"><option value="">?</option><option value="A"${v.actual=='A'?' selected':''}>${m.teams.A}</option><option value="B"${v.actual=='B'?' selected':''}>${m.teams.B}</option></select> ${v.actual&&v.counted?(v.actual==v.counted?'analysis agrees':'analysis says '+T(m,v.counted)):''}</span></div>`).join('')}</div>
+  <div class="row" style="margin-bottom:8px"><button class="b" onclick="reel('${m.first_set}')">${m.reel?'New reel':'Make reel'}</button><button class="b" onclick="mkClips('${m.first_set}')">Re-cut highlights</button></div>
+  ${m.reel?`<h2>Reel</h2><video controls preload="none" style="max-width:640px" src="/api/matches/${m.id}/reel"></video>`:''}
+  ${m.clips.length?`<details style="margin:10px 0"><summary>Highlights (${m.clips.length} points)</summary><div class="tiles" style="margin-top:8px">${m.clips.map(c=>`<div style="width:280px"><video controls preload="none" src="/api/matches/${m.id}/clips/${c.file}"></video><div class="mut">Rally ${c.match_rally}</div></div>`).join('')}</div></details>`:''}
+  <div class="row" style="margin:10px 0 4px"><h2 style="margin:0">Rallies</h2><input placeholder="Filter: rally number, team, point to..." oninput="filterRallies('${m.id}',this.value.toLowerCase())" style="flex:1;min-width:200px"></div>
+  <div id="rl_${m.id}" class="mut">loading...</div>`;
+ api(`/matches/${id}/rallies`).then(rs=>{$('#rl_'+id).className='';$('#rl_'+id).innerHTML=rs.length?rs.map(r=>rallyHtml(m,r)).join(''):'<div class="mut">No analysed rallies yet: run the analysis on the videos.</div>'})}
+function rallyHtml(m,r){const part=m.videos.find(v=>v.id==r.set).label.split(' - ').pop();
+ const text=`rally ${r.n} ${part} ${T(m,r.winner)||''} ${m.teams.A} ${m.teams.B}`.toLowerCase();
+ return `<details class="r" data-text="${text}" ontoggle="if(this.open)rallyVideo(this,'${m.id}',${r.n})"><summary><b>Rally ${r.n}</b> <span class="mut">${part} · ${fmt(r.start_s)} · ${T(m,r.serving_team)} serve · ${r.touches} touches</span>
+  ${r.winner?`<span class="pill ${r.winner}">point ${T(m,r.winner)}</span>`:'<span class="pill">undecided</span>'} <span class="mut">${r.score_A} - ${r.score_B}</span></summary>
+  <div class="body"><div class="grid"><div class="rv"></div><div><div class="mut" style="margin-bottom:6px">Serving: ${T(m,r.serving_team)} · ended: ${r.end} · score after: ${m.teams.A} ${r.score_A} - ${r.score_B} ${m.teams.B}</div>
+  <table><tr><th>Time</th><th>Team</th><th>Action</th></tr>${r.touch_list.map(t=>`<tr><td>${fmt(t.time_s)}</td><td class="${t.team}">${T(m,t.team)}</td><td>${t.action}</td></tr>`).join('')}</table></div></div></div></details>`}
+function rallyVideo(d,mid,n){const b=d.querySelector('.rv');if(b.dataset.done)return;b.dataset.done=1;b.innerHTML=`<video controls autoplay muted playsinline src="/api/matches/${mid}/rally/${n}.mp4"></video>`}
+function filterRallies(mid,t){document.querySelectorAll(`#rl_${mid} details.r`).forEach(d=>d.style.display=d.dataset.text.includes(t)?'':'none')}
+async function anaInit(){if(!matches.length)await loadMatches();loadAna()}
+async function loadAna(){const id=$('#asel').value;if(!id){$('#anabody').innerHTML='<div class="card mut">No matches yet.</div>';return}
+ const a=await api(`/matches/${id}/analytics`),t=a.teams,S=a.stats,pc=(x,y)=>y?Math.round(100*x/y)+'%':'-';
+ const rows=[['Points',S.A.points,S.B.points],['Points on own serve',S.A.points_serving+' of '+S.A.rallies_serving,S.B.points_serving+' of '+S.B.rallies_serving],
+  ['Serve points %',pc(S.A.points_serving,S.A.rallies_serving),pc(S.B.points_serving,S.B.rallies_serving)],
+  ['Side-out % (point when receiving)',pc(S.A.points_receiving,S.A.rallies_receiving),pc(S.B.points_receiving,S.B.rallies_receiving)],
+  ['Kills (rally ended by an attack)',S.A.kills,S.B.kills],['Block points',S.A.block_points,S.B.block_points],['Quick serve points (up to 2 touches)',S.A.quick_serve_points,S.B.quick_serve_points],
+  ['Longest point streak',S.A.longest_streak,S.B.longest_streak],
+  ...['serve','reception','set','attack','block','dig','free-ball'].map(k=>['Touches: '+k,S.A.actions[k]||0,S.B.actions[k]||0])];
+ const mx=Math.max(1,...a.lead.map(Math.abs)),n=a.lead.length,pts=a.lead.map((v,i)=>`${(i/Math.max(1,n-1))*600},${60-(v/mx)*50}`).join(' ');
+ $('#anabody').innerHTML=`<div class="tiles"><div class="tile"><span class="mut">Rallies</span><b>${a.rallies}</b></div><div class="tile"><span class="mut">Decided</span><b>${a.decided}</b></div>
+  <div class="tile"><span class="mut">Avg touches</span><b>${a.avg_touches}</b></div><div class="tile"><span class="mut">Longest rally</span><b>${a.longest?a.longest.touches+' (#'+a.longest.n+')':'-'}</b></div></div>
+  <div class="card"><table><tr><th></th><th class="A">${t.A}</th><th class="B">${t.B}</th></tr>${rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('')}</table></div>
+  <div class="card"><h2>Score lead over the match (${t.A} above the line)</h2><svg class="lead" viewBox="0 0 600 120" preserveAspectRatio="none"><line x1="0" y1="60" x2="600" y2="60" stroke="currentColor" opacity=".3"/><polyline fill="none" stroke="var(--a)" stroke-width="2" points="${pts}"/></svg></div>
+  ${playersCard(t,a.players)}`}
+function playersCard(t,p){if(!p||!p.numbers)return '<div class="card mut">Player numbers: not read yet (run <code>theia who</code>).</div>';
+ const ks=['serve','reception','set','attack','block','dig'];
+ return `<div class="card"><h2>${t.A} by shirt number</h2><div class="mut" style="margin-bottom:6px">Number readable at ${p.coverage[0]} of ${p.coverage[1]} touches; the other touches (small or turned players) are not attributed. Kills = last attack of a point won.</div>
+ <table><tr><th>#</th><th>Touches</th>${ks.map(k=>`<th>${k}</th>`).join('')}<th>Kills</th></tr>${Object.entries(p.numbers).map(([n,d])=>`<tr><td><b>${n}</b></td><td>${d.touches}</td>${ks.map(k=>`<td>${d.actions[k]||0}</td>`).join('')}<td>${d.kills}</td></tr>`).join('')}</table></div>`}
+async function mkClips(id){try{await api(`/sets/${id}/clips`,{method:'POST'});show('jobs')}catch(e){alert(e)}}
+async function reel(id){try{await api(`/sets/${id}/reel`,{method:'POST'});show('jobs')}catch(e){alert(e)}}
+const KEYMAP={s:['serve','A'],r:['reception','A'],t:['set','A'],a:['attack','A'],b:['block','A'],d:['dig','A'],f:['free-ball','A'],
+ 1:['serve','B'],2:['reception','B'],3:['set','B'],4:['attack','B'],5:['block','B'],6:['dig','B'],7:['free-ball','B'],n:['no-touch',null]};
+$('#keys').innerHTML=Object.entries(KEYMAP).map(([k,[l,t]])=>`<button class="b" onclick="lab('${k}')"><span class="${t||''}">${k}</span> ${l}${t?' ('+t+')':''}</button>`).join('');
+let loopT=null,lastLab=null;
+async function labNext(after=-1){const id=$('#lsel').value;if(!id)return;try{cur=await api(`/sets/${id}/label/next?after=${after}`)}catch(e){$('#lprog').textContent=e;cur=null;return}
+ if(cur.done){await refresh();const nx=sets.find(s=>s.id!=id&&s.candidates>s.labels);
+  if(nx){$('#lsel').value=nx.id;$('#lprog').textContent=`${$('#lsel').selectedOptions[0].text}: next video`;return labNext(-1)}
+  $('#lprog').textContent=`all ${cur.total} candidates labelled`;$('#lv').removeAttribute('src');return}
+ $('#lprog').textContent=`${cur.labelled} of ${cur.total} labelled - candidate at ${fmt(cur.time_s)}`;playLoop()}
+function playLoop(){const v=$('#lv');const t0=Math.max(0,cur.time_s-1.2),t1=cur.time_s+1.2,id=$('#lsel').value;
+ const go=()=>{v.currentTime=t0;v.play()};if(!v.src.includes(`/sets/${id}/`))v.src=`/api/sets/${id}/video`;v.onloadedmetadata=go;
+ v.ontimeupdate=()=>{if(v.currentTime>t1)v.currentTime=t0};if(v.readyState>0)go()}
+async function lab(k){if(!cur||cur.done||cur.frame==null)return;const[l,t]=KEYMAP[k];await api(`/sets/${$('#lsel').value}/label`,{method:'POST',body:JSON.stringify({frame:cur.frame,label:l,team:t})});lastLab=cur.frame;labNext(cur.frame)}
+async function labUndo(){if(lastLab==null)return;await api(`/sets/${$('#lsel').value}/label/${lastLab}`,{method:'DELETE'});labNext(lastLab-1);lastLab=null}
+document.onkeydown=e=>{if(view!='lab'||e.target.tagName=='INPUT'||e.target.tagName=='SELECT')return;
+ if(e.key==' '){e.preventDefault();playLoop()}else if(e.key=='Backspace'){labUndo()}else if(KEYMAP[e.key])lab(e.key)};
+async function train(){try{await api('/train',{method:'POST'});show('jobs')}catch(e){alert(e)}}
+
+async function jobs(){const js=await api('/jobs');const run=js.filter(j=>j.state=='running').length;if(prevRun&&!run&&view=='lib')loadMatches();prevRun=run;$('#stat').textContent=run?run+' job(s) running':'';
+ if(view!='jobs')return;$('#jobt').innerHTML='<tr><th>Job</th><th>State</th><th>Step</th><th>Elapsed</th><th></th></tr>'+js.map(j=>`<tr class="click" onclick="showLog('${j.id}')"><td>${j.title}</td>
+ <td class="${j.state=='done'?'ok':j.state=='failed'?'bad':''}">${j.state}</td><td>${j.step||''} ${j.progress!=null?`<span class="bar"><i style="width:${j.progress*100}%"></i></span>`:''}</td><td>${fmt(j.elapsed)}</td>
+ <td>${j.state=='running'?`<button class="b" onclick="event.stopPropagation();api('/jobs/${j.id}/stop',{method:'POST'})">Stop</button>`:''}</td></tr>`).join('');
+ if(logJob)showLog(logJob,true)}
+async function showLog(id,keep){logJob=id;const t=await fetch(`/api/jobs/${id}/log`).then(r=>r.text());const p=$('#joblog');p.classList.remove('hidden');p.textContent=t||'(no output yet)';if(!keep)p.scrollTop=p.scrollHeight}
+refresh();jobs();setInterval(()=>{jobs();if(view=='lib')refresh()},3000);
+</script></body></html>

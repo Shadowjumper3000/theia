@@ -332,16 +332,24 @@ def cmd_actions(args):
     game = Game.open(args.game)
     s = _settings(game, args.settings)
     inputs = {}
-    for sid in game.sets():
-        if (game.set(sid).work / "candidates.csv").exists():
-            inputs[sid] = set_inputs(game, sid)
     wanted = _sets(args)
-    shared = None if args.holdout else train_game(inputs)
+    for sid in game.sets():  # only sets to predict or with labels: features of the rest cost minutes and memory
+        w = game.set(sid).work
+        labelled = (game.root / f"{sid}_touch_labels.csv").exists() or any((w / "labelsheets").glob("ai_labels*.csv"))
+        if (w / "candidates.csv").exists() and (sid in wanted or labelled):
+            inputs[sid] = set_inputs(game, sid)
+    donors = {}
+    for gid in args.train_on or []:  # labelled sets of other games train the model too
+        dg = Game.open(gid)
+        for sid in dg.sets():
+            if (dg.set(sid).work / "candidates.csv").exists():
+                donors[f"{gid}/{sid}"] = set_inputs(dg, sid)
+    shared = None if args.holdout else train_game({**donors, **inputs})
     for sid in wanted:
         if sid not in inputs:
             print(f"[{sid}] no candidates yet: `theia candidates {game.id} {sid}`")
             continue
-        model = shared or train_game({k: v for k, v in inputs.items() if k != sid})
+        model = shared or train_game({**donors, **{k: v for k, v in inputs.items() if k != sid}})
         touches, rallies = run_set(model, inputs[sid], s)
         fps = inputs[sid]["meta"]["fps"]
         sp = game.set(sid)
@@ -361,6 +369,80 @@ def cmd_actions(args):
             video = render_actions(game.video_for(sid), inputs[sid]["meta"], touches, log,
                                    pd.read_csv(sp.work / "balls_vballnet.csv"), sp.out("ball_actions.mp4"))
             print(f"[{sid}] video -> {video}")
+
+
+def match_groups(game, ids: list[str]) -> dict[str, list[str]]:
+    """match id -> its sets. A set belongs to the match named in its config (`match`), else to
+    its own. `ids` may name sets or matches."""
+    groups: dict[str, list[str]] = {}
+    for sid in game.sets():
+        groups.setdefault(game.set_config(sid).get("match") or sid, []).append(sid)
+    if ids:
+        keep = {m for m, ss in groups.items() if m in ids or set(ss) & set(ids)}
+        groups = {m: ss for m, ss in groups.items() if m in keep}
+    return groups
+
+
+def _match_parts(game, mid: str, sets: list[str]) -> tuple[list[dict], str]:
+    """Analysed sets of a match as inputs for clips.make_*, and the match title."""
+    import pandas as pd
+
+    parts = []
+    for sid in sets:
+        sp = game.set(sid)
+        r, t = sp.out("ball_rallies.csv"), sp.out("ball_touches.csv")
+        if r.exists() and t.exists():
+            parts.append({"set": sid, "video": game.video_for(sid), "meta": json.loads((sp.work / "meta.json").read_text()),
+                          "rallies": pd.read_csv(r), "touches": pd.read_csv(t), "cands": pd.read_csv(sp.work / "candidates.csv"),
+                          "balls": pd.read_csv(sp.work / "balls_vballnet.csv")})
+    m = game.load().get("matches", {}).get(mid, {})
+    return parts, m.get("title", mid) + (f" ({m['date']})" if m.get("date") else "")
+
+
+def cmd_clips(args):
+    """Hype clips per match (all sets of a match ranked together); needs `actions` first."""
+    from .clips import make_clips
+
+    game = Game.open(args.game)
+    for mid, sets in match_groups(game, args.sets).items():
+        parts, title = _match_parts(game, mid, sets)
+        if not parts:
+            print(f"[{mid}] none of {sets} analysed: run `theia actions {game.id}` first")
+            continue
+        scored = make_clips(parts, game.output / f"{mid}_clips", title, args.top, args.max_s, args.team)
+        print(f"[{mid}] {len(scored)} clips from {len(parts)} of {len(sets)} sets -> {game.output / f'{mid}_clips'}")
+
+
+def cmd_who(args):
+    """Nearest player and shirt number at every touch of the near team (pretrained YOLO11 + PARSeq); needs `actions`."""
+    import pandas as pd
+
+    from .who import read_touches
+
+    game = Game.open(args.game)
+    for sid in args.sets or game.sets():
+        src, out = game.output / f"{sid}_ball_touches.csv", game.output / f"{sid}_ball_players.csv"
+        if not src.exists() or out.exists():
+            print(f"[{sid}] {'done already' if out.exists() else 'not analysed'}")
+            continue
+        fps = json.loads((game.set(sid).work / "meta.json").read_text())["fps"]
+        d = read_touches(str(game.video_for(sid)), pd.read_csv(src), fps)
+        d.to_csv(out, index=False)
+        print(f"[{sid}] {len(d)} touches, number read for {d.number.notna().sum()} -> {out}")
+
+
+def cmd_reel(args):
+    """30-60 s hype reel per match, set to a hype-labelled song, best moment on the bass drop."""
+    from .clips import make_reel
+
+    game = Game.open(args.game)
+    for mid, sets in match_groups(game, args.sets).items():
+        parts, title = _match_parts(game, mid, sets)
+        out = game.output / f"{mid}_reel.mp4"
+        info = make_reel(parts, out, args.seed or mid, title, args.length, args.team) if parts else None
+        if info is None:
+            raise SystemExit(f"[{mid}] no reel: need analysed sets (`theia actions`) and a song labelled hype in the music folder (THEIA_MUSIC)")
+        print(f"[{mid}] {info['length_s']}s reel from {info['sets']} to {Path(info['file']).name} (drop {info['drop_s']:.1f}s) -> {out}")
 
 
 def stage_label(args, set_id: str):
@@ -488,9 +570,26 @@ def main(argv=None):
     ac = stage_parser("actions", "learned touch actions, rallies and score from the ball alone (no calibration)",
                       cmd_actions)
     ac.add_argument("--render", action="store_true", help="also cut a video of the rallies with touches and score")
+    ac.add_argument("--train-on", nargs="+", metavar="GAME", help="also train on the labelled sets of these games")
     ac.add_argument("--holdout", action="store_true", help="predict each set with a model that never saw its labels")
+    cl = stage_parser("clips", "short clips of the most hyped rallies (volume, ball speed, spikes); needs `actions`",
+                      cmd_clips)
+    cl.add_argument("--top", type=int, default=10, help="number of clips")
+    cl.add_argument("--team", default="A", choices="AB", help="whose highlights (A = near the camera)")
+    cl.add_argument("--max-s", type=float, default=20.0, help="longest clip in seconds")
+    stage_parser("who", "nearest player and shirt number at each near-team touch; needs `actions`", cmd_who)
+    rl = stage_parser("reel", "30-60 s hype reel cut to a hype song, best moment on the bass drop; needs `actions`",
+                      cmd_reel)
+    rl.add_argument("--seed", help="pick another song / take (default: the match id)")
+    rl.add_argument("--team", default="A", choices="AB", help="whose highlights (A = near the camera)")
+    rl.add_argument("--length", type=float, default=45.0, help="target seconds, 30-60")
     stage_parser("label", "label touches with one key each (training data for actions)", per_set(stage_label))
     stage_parser("merge", "combine all analysed sets into the match stat sheet", cmd_merge, sets_opt=False)
+
+    w = sub.add_parser("web", help="web UI: add videos, run, label, read the sheets next to the video")
+    w.add_argument("--host", default="0.0.0.0")
+    w.add_argument("--port", type=int, default=8000)
+    w.set_defaults(fn=lambda a: __import__("theia.web", fromlist=["main"]).main(a.host, a.port))
 
     args = p.parse_args(argv)
     args.fn(args)

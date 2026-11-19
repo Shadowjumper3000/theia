@@ -1,0 +1,827 @@
+"""Web UI for theia: add videos (upload or link), run the ball-only analysis, label touches to
+train the action model, read the data sheets and watch the video synced to them.
+
+    theia web --port 8000
+
+All videos live in one game (default `web`) as separate sets, so labels from training footage
+train the model used on game footage. Heavy work runs as `python -m theia.cli ...` subprocesses
+(jobs); the page polls /api/jobs. No authentication: bind to a trusted network only.
+"""
+from __future__ import annotations
+
+import io
+import json
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import pandas as pd
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+
+from .paths import Game, home
+
+GAME_ID = "web"
+VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm"}
+ROLES = ("training", "game")
+LABEL_SPREAD_S = 0.8  # shortcut: one constant for every touch type; lower it if fast block/dig pairs get merged
+LABELS = ["serve", "reception", "set", "attack", "block", "dig", "free-ball", "no-touch"]
+
+app = FastAPI(title="theia")
+JOBS: dict[str, dict] = {}
+_lock = threading.Lock()
+
+
+# ------------------------------------------------------------------ storage
+
+def uploads() -> Path:
+    p = home() / "data" / "uploads"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def proxies() -> Path:
+    p = home() / "data" / "proxy"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def game() -> Game:
+    try:
+        return Game.open(GAME_ID)
+    except FileNotFoundError:
+        stub = uploads() / ".stub.mp4"
+        stub.touch()
+        g = Game.create(GAME_ID, stub, "A (near)", "B (far)")
+        return g
+
+
+def slug(name: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(name).stem).strip("._-") or "video"
+    return s[:60]
+
+
+def probe(path: Path) -> dict:
+    import cv2
+
+    c = cv2.VideoCapture(str(path))
+    fps = c.get(cv2.CAP_PROP_FPS) or 30.0
+    n = int(c.get(cv2.CAP_PROP_FRAME_COUNT))
+    out = {"fps": fps, "frames": n, "duration": n / fps, "width": int(c.get(3)), "height": int(c.get(4))}
+    c.release()
+    return out
+
+
+def register(path: Path, role: str) -> str:
+    """Add a video as a set (idempotent); returns the set id."""
+    g = game()
+    sid = slug(path.name)
+    cfg = g.load()
+    if sid in cfg["sets"] and cfg["sets"][sid].get("video") == str(path.resolve()):
+        return sid
+    g.add_set(sid, None, 0, None, video=path)
+    cfg = g.load()
+    cfg["sets"][sid].update({"role": role, "name": path.name})
+    g.save(cfg)
+    return sid
+
+
+def scan():
+    for role in ROLES:
+        d = uploads() / role
+        if d.is_dir():
+            for f in sorted(d.iterdir()):
+                if f.suffix.lower() in VIDEO_EXT and f.stat().st_size > 0 and not _downloading(f):
+                    register(f, role)
+
+
+def _downloading(f: Path) -> bool:
+    if time.time() - f.stat().st_mtime < 30:  # still being written (by a job or by hand)
+        return True
+    return any(j["state"] == "running" and j.get("file") == str(f) for j in JOBS.values())
+
+
+# ------------------------------------------------------------------ jobs
+
+def new_job(kind: str, title: str, set_id: str | None = None, **extra) -> dict:
+    jid = f"{int(time.time() * 1000)}"
+    log = home() / "work" / GAME_ID / f"job_{jid}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    j = {"id": jid, "kind": kind, "title": title, "set": set_id, "state": "running", "log": str(log),
+         "started": time.time(), "ended": None, "step": "", **extra}
+    with _lock:
+        JOBS[jid] = j
+    return j
+
+
+def finish(j: dict, ok: bool):
+    j["state"] = "done" if ok else "failed"
+    j["ended"] = time.time()
+
+
+def sh(j: dict, argv: list[str], step: str) -> bool:
+    j["step"] = step
+    with open(j["log"], "a") as f:
+        f.write(f"\n$ {' '.join(argv)}\n")
+        f.flush()
+        p = subprocess.Popen(argv, stdout=f, stderr=subprocess.STDOUT, cwd=str(home()), env=_env())
+        j["pid"] = p.pid
+        return p.wait() == 0
+
+
+def _env() -> dict:
+    """Subprocesses (whistle detection) expect `ffmpeg` on PATH: expose the bundled binary."""
+    import os
+
+    d = home() / "models" / "bin"
+    d.mkdir(parents=True, exist_ok=True)
+    link = d / "ffmpeg"
+    if not link.exists():
+        link.symlink_to(ffmpeg())
+    return {**os.environ, "PATH": f"{d}{os.pathsep}{os.environ.get('PATH', '')}"}
+
+
+def cli(*args: str) -> list[str]:
+    return [sys.executable, "-m", "theia.cli", *args]
+
+
+def ffmpeg() -> str:
+    import imageio_ffmpeg
+
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def make_proxy(j: dict, sid: str) -> Path | None:
+    src = Path(game().video_for(sid))
+    dst = proxies() / f"{sid}.mp4"
+    if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
+        return dst
+    tmp = dst.with_suffix(".part.mp4")
+    ok = sh(j, [ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-vf", "scale=960:-2",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-an",
+                "-movflags", "+faststart", str(tmp)], "web preview")
+    if ok:
+        tmp.replace(dst)
+        return dst
+    return None
+
+
+def video_date(path: str) -> str:
+    """Recording day: the file's creation_time tag, else its modification day."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=creation_time", "-of", "csv=p=0",
+                              str(path)], capture_output=True, text=True, timeout=30).stdout.strip()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}.*", out):
+            return out[:10]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return time.strftime("%Y-%m-%d", time.localtime(Path(path).stat().st_mtime))
+
+
+def match_name(mid: str) -> str:
+    m = game().load().get("matches", {}).get(mid, {})
+    return f"{m['title']} - {m['date']}" if m.get("title") and m.get("date") else m.get("title", mid)
+
+
+def match_of(sid: str) -> str:
+    return game().set_config(sid).get("match") or sid
+
+
+def match_complete(sid: str) -> bool:
+    """Every set of this set's match has its analysis output (a reel across a half-analysed match
+    would be rebuilt after each set)."""
+    g = game()
+    out = home() / "output" / GAME_ID
+    m = match_of(sid)
+    return all((out / f"{x}_ball_rallies.csv").exists() for x in g.sets() if match_of(x) == m)
+
+
+def donor_games() -> list[str]:
+    """Other games in this install that have labelled touches (hand or contact-sheet labels):
+    their labels train the model while this game has none of its own."""
+    w = home() / "work"
+    return sorted({d.parent.parent.parent.name for d in w.glob("*/*/labelsheets/ai_labels*.csv") if d.parent.parent.parent.name != GAME_ID}
+                  | {d.parent.name for d in (home() / "input").glob("*/*_touch_labels.csv") if d.parent.name != GAME_ID})
+
+
+def run_pipeline(j: dict, sid: str, start_s: float | None, end_s: float | None, render: bool):
+    try:
+        g = game()
+        cfg = g.load()
+        info = probe(Path(g.video_for(sid)))
+        fps = info["fps"]
+        s = cfg["sets"][sid]
+        s["start"] = int((start_s or 0) * fps)
+        s["end"] = int(end_s * fps) if end_s else None
+        g.save(cfg)
+        ok = make_proxy(j, sid) is not None
+        ok = ok and sh(j, cli("candidates", GAME_ID, sid), "ball pass + touch candidates")
+        has_labels = any(set_state(s)["labels"] for s in g.sets()) or any(
+            (home() / "work" / GAME_ID).glob("*/labelsheets/ai_labels*.csv"))
+        donors = donor_games()
+        if ok and (has_labels or donors):
+            argv = cli("actions", GAME_ID, sid) + (["--render"] if render else []) + (["--train-on", *donors] if donors else [])
+            ok = sh(j, argv, "classify touches, rallies, score")
+            if ok and match_complete(sid):  # bonus: a missing hype song must not fail the analysis
+                sh(j, cli("reel", GAME_ID, sid), "hype reel")
+                sh(j, cli("clips", GAME_ID, sid), "hype clips")
+        elif ok:
+            with open(j["log"], "a") as f:
+                f.write("\nNo labelled touches yet: only candidates were produced. Label some on the Label tab, "
+                        "then run again.\n")
+        finish(j, ok)
+    except Exception as e:
+        with open(j["log"], "a") as f:
+            f.write(f"\nERROR {e!r}\n")
+        finish(j, False)
+
+
+def google_photos_items(url: str) -> list[str]:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    html = urllib.request.urlopen(req, timeout=60).read().decode("utf8", "replace")
+    seen: dict[str, None] = {}
+    for m in re.finditer(r'\["(https://lh3\.googleusercontent\.com/pw/[^"]+)",\d+,\d+,null,null,null,null,null,'
+                         r'\[[^\]]*\],\[\d+\]', html):
+        seen[m.group(1)] = None
+    return list(seen)
+
+
+def log_download(**row):
+    """One JSON line per downloaded file (url, item, bytes): work/<game>/downloads.jsonl."""
+    f = home() / "work" / GAME_ID / "downloads.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with open(f, "a") as fh:
+        fh.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), **row}) + "\n")
+
+
+def download(j: dict, url: str, role: str):
+    try:
+        if "photos.app.goo.gl" in url or "photos.google.com/share" in url:
+            items = [u + "=dv" for u in google_photos_items(url)]
+            if not items:
+                raise RuntimeError("no items found in that album link")
+        else:
+            items = [url]
+        d = uploads() / role
+        d.mkdir(exist_ok=True)
+        base = slug(Path(url.split("?")[0]).name) if len(items) == 1 and "=dv" not in items[0] else role
+        for i, u in enumerate(items, 1):
+            name = f"{base}_{i}.mp4" if len(items) > 1 else f"{base}.mp4"
+            dst = d / name
+            j["file"] = str(dst)
+            j["step"] = f"downloading {name} ({i}/{len(items)})"
+            req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=120) as r, open(str(dst) + ".part", "wb") as f:
+                ctype = r.headers.get("content-type", "")
+                if not ctype.startswith("video") and "octet" not in ctype:
+                    Path(str(dst) + ".part").unlink(missing_ok=True)
+                    continue
+                total = int(r.headers.get("content-length") or 0)
+                got = 0
+                while chunk := r.read(1 << 20):
+                    f.write(chunk)
+                    got += len(chunk)
+                    j["progress"] = got / total if total else None
+            if total and got != total:  # a dropped connection must not leave a short file that looks complete
+                raise RuntimeError(f"{name}: got {got} of {total} bytes")
+            Path(str(dst) + ".part").replace(dst)
+            sid = register(dst, role)
+            src = {"url": url, "item": i, "of": len(items), "bytes": got, "expected_bytes": total or None}
+            log_download(file=name, set=sid, **src)
+            cfg = game().load()
+            cfg["sets"][sid]["source"] = src
+            game().save(cfg)
+        finish(j, True)
+    except Exception as e:
+        with open(j["log"], "a") as f:
+            f.write(f"ERROR {e!r}\n")
+        finish(j, False)
+
+
+# ------------------------------------------------------------------ results
+
+def read_csv(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    df = pd.read_csv(path)
+    return json.loads(df.to_json(orient="records"))
+
+
+def team_names(sid: str) -> dict:
+    """{"A": ours (near), "B": theirs} from a match title like "DUWO07 vs WSV"."""
+    g = game()
+    t = g.load().get("matches", {}).get(match_of(sid), {}).get("title", "")
+    parts = re.split(r"\s+vs\.?\s+", t, maxsplit=1, flags=re.I)
+    return {"A": parts[0], "B": parts[1]} if len(parts) == 2 else {"A": "Team A", "B": "Team B"}
+
+
+def set_label(sid: str) -> str:
+    """What the UI calls a video: the match title (or Training / Video) and its part number, never the file name."""
+    g = game()
+    role = g.set_config(sid).get("role", "game")
+    name = lambda x: (match_name(match_of(x)) if g.set_config(x).get("match") else None) or (
+        "Training" if g.set_config(x).get("role") == "training" else "Video")
+    key = name(sid)
+    same = sorted(x for x in g.sets() if name(x) == key)
+    return key if len(same) == 1 else f"{key} - part {same.index(sid) + 1}"
+
+
+def set_state(sid: str) -> dict:
+    g = game()
+    cfg = g.set_config(sid)
+    sp = g.set(sid)
+    labels = g.root / f"{sid}_touch_labels.csv"
+    n_lab = 0
+    if labels.exists():
+        n_lab = int(pd.read_csv(labels).label.isin(LABELS).sum())
+    cands = sp.work / "candidates.csv"
+    out = home() / "output" / GAME_ID
+    s = {"id": sid, "name": cfg.get("name", sid), "role": cfg.get("role", "game"),
+         "candidates": len(pd.read_csv(cands)) if cands.exists() else 0,
+         "labels": n_lab,
+         "analysed": (out / f"{sid}_ball_rallies.csv").exists(),
+         "proxy": (proxies() / f"{sid}.mp4").exists(),
+         "rendered": (out / f"{sid}_ball_actions.mp4").exists(),
+         "match": cfg.get("match") or sid,
+         "label": set_label(sid), "teams": team_names(sid),
+         "match_title": g.load().get("matches", {}).get(cfg.get("match") or sid, {}).get("title", ""),
+         "match_name": match_name(cfg["match"]) if cfg.get("match") else "",
+         "reel": (out / f"{cfg.get('match') or sid}_reel.mp4").exists()}
+    try:
+        s["size_mb"] = round(Path(g.video_for(sid)).stat().st_size / 1e6)
+    except OSError:
+        s["size_mb"] = None
+    meta = sp.work / "meta.json"
+    if meta.exists():
+        m = json.loads(meta.read_text())
+        s.update(fps=m["fps"], start=m["start"], end=m["end"])
+    return s
+
+
+@app.on_event("startup")
+def _startup():
+    scan()
+
+
+@app.get("/api/sets")
+def api_sets():
+    scan()
+    g = game()
+    return [set_state(s) for s in g.sets() if Path(g.video_for(s)).exists()]
+
+
+@app.get("/api/sets/{sid}/results")
+def api_results(sid: str):
+    g = game()
+    g.set_config(sid)
+    out = home() / "output" / GAME_ID
+    sp = g.set(sid)
+    st = set_state(sid)
+    cands = read_csv(sp.work / "candidates.csv")
+    fps = st.get("fps") or 30.0
+    for c in cands:
+        c["time_s"] = round(c["frame"] / fps, 2)
+    return {"state": st, "rallies": read_csv(out / f"{sid}_ball_rallies.csv"),
+            "touches": read_csv(out / f"{sid}_ball_touches.csv"), "touch_log": read_csv(out / f"{sid}_ball_touch_log.csv"),
+            "stats": read_csv(out / f"{sid}_ball_stats.csv"), "candidates": cands}
+
+
+@app.get("/api/sets/{sid}/xlsx")
+def api_xlsx(sid: str):
+    g = game()
+    out = home() / "output" / GAME_ID
+    sp = g.set(sid)
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as xw:
+        wrote = False
+        for title, p in [("Rallies", out / f"{sid}_ball_rallies.csv"), ("Touches", out / f"{sid}_ball_touches.csv"),
+                         ("Team stats", out / f"{sid}_ball_stats.csv"), ("Candidates", sp.work / "candidates.csv")]:
+            if p.exists():
+                pd.read_csv(p).to_excel(xw, sheet_name=title, index=False)
+                wrote = True
+        if not wrote:
+            pd.DataFrame({"note": ["no results yet"]}).to_excel(xw, sheet_name="Empty", index=False)
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{re.sub(r"[^A-Za-z0-9]+", "_", set_label(sid)).strip("_").lower()}_data.xlsx"'})
+
+
+@app.get("/api/sets/{sid}/video")
+def api_video(sid: str, kind: str = "preview"):
+    """Browser-playable video (HEVC originals are not): the H.264 preview, or the rendered rally cut."""
+    out = home() / "output" / GAME_ID
+    if kind == "render":
+        p = out / f"{sid}_ball_actions.web.mp4"
+        raw = out / f"{sid}_ball_actions.mp4"
+        if raw.exists() and (not p.exists() or p.stat().st_mtime < raw.stat().st_mtime):
+            subprocess.run([ffmpeg(), "-y", "-loglevel", "error", "-i", str(raw), "-c:v", "libx264", "-preset",
+                            "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(p)], check=False)
+    elif kind == "reel":
+        p = out / f"{match_of(sid)}_reel.mp4"
+    else:
+        p = proxies() / f"{sid}.mp4"
+    if not p.exists():
+        raise HTTPException(404, "not available yet; run the analysis first")
+    return FileResponse(p, media_type="video/mp4")
+
+
+# ------------------------------------------------------------------ actions
+
+@app.post("/api/link")
+async def api_link(req: Request):
+    b = await req.json()
+    url, role = b.get("url", "").strip(), b.get("role", "game")
+    if not re.match(r"https?://", url) or role not in ROLES:
+        raise HTTPException(400, "need an http(s) link and role training|game")
+    j = new_job("download", f"download {url[:60]}")
+    threading.Thread(target=download, args=(j, url, role), daemon=True).start()
+    return j
+
+
+@app.put("/api/upload")
+async def api_upload(request: Request, name: str, role: str = "game"):
+    if role not in ROLES or Path(name).suffix.lower() not in VIDEO_EXT:
+        raise HTTPException(400, "bad role or file type")
+    d = uploads() / role
+    d.mkdir(exist_ok=True)
+    dst = d / (slug(name) + Path(name).suffix.lower())
+    with open(str(dst) + ".part", "wb") as f:
+        async for chunk in request.stream():
+            f.write(chunk)
+    Path(str(dst) + ".part").replace(dst)
+    return {"set": register(dst, role)}
+
+
+@app.post("/api/sets/{sid}/run")
+async def api_run(sid: str, req: Request):
+    game().set_config(sid)
+    b = await req.json()
+    if any(j["state"] == "running" and j["kind"] == "run" and j["set"] == sid for j in JOBS.values()):
+        raise HTTPException(409, "already running for this video")
+    j = new_job("run", f"analyse {sid}", sid)
+    threading.Thread(target=run_pipeline, args=(j, sid, b.get("start_s"), b.get("end_s"), bool(b.get("render", True))),
+                     daemon=True).start()
+    return j
+
+
+@app.post("/api/sets/{sid}/reel")
+def api_reel(sid: str):
+    """New hype reel (another song / take each time)."""
+    game().set_config(sid)
+    if any(j["state"] == "running" and j["kind"] == "reel" and j["set"] == sid for j in JOBS.values()):
+        raise HTTPException(409, "already making a reel for this video")
+    j = new_job("reel", f"reel {sid}", sid)
+    threading.Thread(target=lambda: finish(j, sh(j, cli("reel", GAME_ID, sid, "--seed", str(time.time())), "hype reel")),
+                     daemon=True).start()
+    return j
+
+
+def match_sets(mid: str) -> list[str]:
+    g = game()
+    return [x for x in g.sets() if g.set_config(x).get("match") == mid]
+
+
+def match_rallies(mid: str) -> list[dict]:
+    """All rallies of a match in order, numbered across its videos (same numbering as the clips),
+    with the touches of each and the running match score."""
+    out = home() / "output" / GAME_ID
+    g = game()
+    rows, offset, score = [], 0, {"A": 0, "B": 0}
+    for sid in match_sets(mid):
+        rp, tp = out / f"{sid}_ball_rallies.csv", out / f"{sid}_ball_touches.csv"
+        if not rp.exists():
+            continue
+        R = pd.read_csv(rp)
+        T = pd.read_csv(tp) if tp.exists() else pd.DataFrame(columns=["frame", "decoded", "decoded_team"])
+        fps = json.loads((g.set(sid).work / "meta.json").read_text())["fps"]
+        for r in R.itertuples():
+            if r.winner in score:
+                score[r.winner] += 1
+            t = T[(T.frame >= int(r.start_s * fps) - 1) & (T.frame <= int(r.end_s * fps) + 1)]
+            rows.append({"n": int(r.rally) + offset, "set": sid, "rally": int(r.rally), "start_s": float(r.start_s),
+                         "end_s": float(r.end_s), "serving_team": r.serving_team, "touches": int(r.touches),
+                         "sequence": r.sequence, "winner": r.winner if r.winner in score else None, "end": r.end,
+                         "score_A": score["A"], "score_B": score["B"],
+                         "touch_list": [{"time_s": round(x.frame / fps, 2), "action": x.decoded, "team": x.decoded_team}
+                                        for x in t.itertuples()]})
+        offset += int(R.rally.max())
+    return rows
+
+
+@app.get("/api/matches")
+def api_matches():
+    """Matches (videos grouped by the match they were assigned to) with scores, reel and top clips."""
+    g = game()
+    out = home() / "output" / GAME_ID
+    res = []
+    for mid, m in g.load().get("matches", {}).items():
+        sets = match_sets(mid)
+        if not sets:
+            continue
+        rallies = match_rallies(mid)
+        videos = []
+        for sid in sets:
+            rs = [r for r in rallies if r["set"] == sid]
+            videos.append({"id": sid, "label": set_label(sid), "analysed": bool(rs), "rallies": len(rs),
+                           "actual": g.set_config(sid).get("winner"),
+                           "score_A": rs[-1]["score_A"] if rs else None, "score_B": rs[-1]["score_B"] if rs else None})
+        prev = {"A": 0, "B": 0}
+        for v in videos:
+            if v["analysed"]:
+                v["score_A"], v["score_B"], prev = v["score_A"] - prev["A"], v["score_B"] - prev["B"], {"A": v["score_A"], "B": v["score_B"]}
+        for v in videos:  # winner by rally count, to compare with the real result
+            v["counted"] = ("A" if v["score_A"] > v["score_B"] else "B" if v["score_B"] > v["score_A"] else None) if v["analysed"] else None
+        won = [v["actual"] for v in videos if v["actual"]]
+        names = team_names(sets[0])
+        res.append({"id": mid, "games_A": won.count("A"), "games_B": won.count("B"), "games_decided": len(won), "name": match_name(mid), "title": m.get("title", mid), "date": m.get("date"), "teams": names,
+                    "videos": videos, "rallies": len(rallies),
+                    "score_A": rallies[-1]["score_A"] if rallies else 0, "score_B": rallies[-1]["score_B"] if rallies else 0,
+                    "reel": (out / f"{mid}_reel.mp4").exists(), "clips": read_csv(out / f"{mid}_clips" / "clips.csv"),
+                    "first_set": sets[0]})
+    return sorted(res, key=lambda m: m["date"] or "", reverse=True)
+
+
+@app.get("/api/matches/{mid}/rallies")
+def api_match_rallies(mid: str):
+    return match_rallies(mid)
+
+
+@app.get("/api/matches/{mid}/rally/{n}.mp4")
+def api_rally_clip(mid: str, n: int):
+    """The point as a video: serve to a moment after the last touch, cut on first request and kept."""
+    r = next((x for x in match_rallies(mid) if x["n"] == n), None)
+    if r is None:
+        raise HTTPException(404)
+    out = home() / "output" / GAME_ID / f"{mid}_rallies"
+    out.mkdir(parents=True, exist_ok=True)
+    p = out / f"rally_{n}_{int(r['start_s'])}.mp4"
+    if not p.exists():
+        a, b = max(0.0, r["start_s"] - 2.0), r["end_s"] + 2.5
+        tmp = p.with_suffix(".part.mp4")
+        subprocess.run([ffmpeg(), "-y", "-loglevel", "error", "-ss", f"{a:.2f}", "-t", f"{b - a:.2f}", "-i",
+                        game().video_for(r["set"]), "-vf", "scale=960:-2", "-c:v", "libx264", "-preset", "veryfast",
+                        "-crf", "26", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(tmp)], check=True)
+        tmp.replace(p)
+    return FileResponse(p, media_type="video/mp4")
+
+
+def match_players(mid: str) -> dict:
+    """Near-team touches per shirt number from `theia who`. Numbers read fewer than 2 times in the whole
+    match are dropped as OCR noise; touches whose number was not readable count only towards coverage."""
+    from .who import vote
+
+    out = home() / "output" / GAME_ID
+    parts = [(sid, pd.read_csv(out / f"{sid}_ball_players.csv")) for sid in match_sets(mid)
+             if (out / f"{sid}_ball_players.csv").exists()]
+    if not parts:
+        return {}
+    keep = vote(pd.concat([p for _, p in parts]))
+    res, total, read = {}, 0, 0
+    for sid, p in parts:
+        R = pd.read_csv(out / f"{sid}_ball_rallies.csv")
+        fps = json.loads((game().set(sid).work / "meta.json").read_text())["fps"]
+        total += len(p)
+        last = {}  # winning attack = the near team's last touch of a rally it won
+        for r in R[R.winner == "A"].itertuples():
+            q = p[(p.time_s >= r.start_s) & (p.time_s <= r.end_s + 1 / fps)]
+            if len(q):
+                last[int(q.frame.iloc[-1])] = True
+        for r in p[p.number.isin(keep)].itertuples():
+            read += 1
+            d = res.setdefault(int(r.number), {"touches": 0, "actions": {}, "kills": 0})
+            d["touches"] += 1
+            d["actions"][r.action] = d["actions"].get(r.action, 0) + 1
+            if r.action == "attack" and last.get(int(r.frame)):
+                d["kills"] += 1
+    return {"coverage": [read, total], "numbers": dict(sorted(res.items(), key=lambda kv: -kv[1]["touches"]))}
+
+
+@app.get("/api/matches/{mid}/analytics")
+def api_analytics(mid: str):
+    """Team analytics for a match from its rallies (A = near the camera), plus the near team's
+    per-number touches when `theia who` has run."""
+    rows = match_rallies(mid)
+    teams = team_names(match_sets(mid)[0]) if match_sets(mid) else {"A": "A", "B": "B"}
+    st = {k: {"points": 0, "points_serving": 0, "rallies_serving": 0, "points_receiving": 0, "rallies_receiving": 0,
+              "kills": 0, "block_points": 0, "quick_serve_points": 0, "actions": {}, "longest_streak": 0} for k in "AB"}
+    streak = {"A": 0, "B": 0}
+    for r in rows:
+        w, srv = r["winner"], r["serving_team"]
+        rec = "B" if srv == "A" else "A"
+        st[srv]["rallies_serving"] += 1
+        st[rec]["rallies_receiving"] += 1
+        for t in r["touch_list"]:
+            a = st[t["team"]]["actions"] if t["team"] in st else {}
+            a[t["action"]] = a.get(t["action"], 0) + 1
+        for k in "AB":
+            streak[k] = streak[k] + 1 if w == k else 0
+            st[k]["longest_streak"] = max(st[k]["longest_streak"], streak[k])
+        if w:
+            st[w]["points"] += 1
+            st[w]["points_serving" if w == srv else "points_receiving"] += 1
+            last = r["touch_list"][-1] if r["touch_list"] else None
+            if last and last["team"] == w and last["action"] == "attack":
+                st[w]["kills"] += 1
+            if last and last["team"] == w and last["action"] == "block":
+                st[w]["block_points"] += 1
+            if w == srv and r["touches"] <= 2:
+                st[w]["quick_serve_points"] += 1
+    longest = max(rows, key=lambda r: r["touches"], default=None)
+    return {"teams": teams, "rallies": len(rows), "decided": sum(1 for r in rows if r["winner"]), "stats": st,
+            "avg_touches": round(sum(r["touches"] for r in rows) / len(rows), 1) if rows else 0,
+            "longest": {"n": longest["n"], "touches": longest["touches"]} if longest else None,
+            "lead": [r["score_A"] - r["score_B"] for r in rows],
+            "players": match_players(mid)}
+
+
+@app.get("/api/matches/{mid}/reel")
+def api_match_reel(mid: str):
+    if not re.fullmatch(r"[\w.-]+", mid) or not (p := home() / "output" / GAME_ID / f"{mid}_reel.mp4").exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="video/mp4")
+
+
+@app.get("/api/matches/{mid}/clips/{name}")
+def api_clip(mid: str, name: str):
+    if not re.fullmatch(r"[\w.-]+", mid) or not re.fullmatch(r"clip_\d+_rally\d+\.mp4", name):
+        raise HTTPException(404)
+    p = home() / "output" / GAME_ID / f"{mid}_clips" / name
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="video/mp4")
+
+
+@app.put("/api/sets/{sid}/winner")
+async def api_set_winner(sid: str, req: Request):
+    """Who really won this game (video): "A" (near team), "B", or empty to clear. Used to check the analysis."""
+    w = (await req.json()).get("winner") or None
+    if w not in (None, "A", "B"):
+        raise HTTPException(400, "winner must be A, B or empty")
+    g = game()
+    cfg = g.load()
+    g.set_config(sid)
+    cfg["sets"][sid]["winner"] = w
+    if w is None:
+        cfg["sets"][sid].pop("winner")
+    g.save(cfg)
+    return {"ok": True}
+
+
+@app.put("/api/sets/{sid}/match")
+async def api_set_match(sid: str, req: Request):
+    """Put a video into a match ("DUWO07 vs WSV"); the first name of "X vs Y" is our team.
+    An empty title makes it its own match again."""
+    title = ((await req.json()).get("title") or "").strip()
+    g = game()
+    cfg = g.load()
+    g.set_config(sid)
+    if title:
+        date = video_date(g.video_for(sid))  # same teams on another day (a rematch, another league) is another match
+        mid = re.sub(r"[^A-Za-z0-9]+", "_", title).strip("_").lower() + "_" + date
+        cfg.setdefault("matches", {})[mid] = {"title": title, "date": date,
+                                              "us": re.split(r"\s+vs\.?\s+", title, flags=re.I)[0]}
+        cfg["sets"][sid]["match"] = mid
+    else:
+        cfg["sets"][sid].pop("match", None)
+    g.save(cfg)
+    return {"ok": True}
+
+
+@app.post("/api/sets/{sid}/clips")
+def api_make_clips(sid: str):
+    game().set_config(sid)
+    if any(j["state"] == "running" and j["kind"] == "clips" and j["set"] == sid for j in JOBS.values()):
+        raise HTTPException(409, "already cutting clips for this video")
+    j = new_job("clips", f"clips {match_of(sid)}", sid)
+    threading.Thread(target=lambda: finish(j, sh(j, cli("clips", GAME_ID, sid), "hype clips")), daemon=True).start()
+    return j
+
+
+@app.post("/api/train")
+def api_train():
+    """Re-run the classifier over every analysed or candidate set: training happens inside `actions`."""
+    g = game()
+    ready = [s for s in g.sets() if (g.set(s).work / "candidates.csv").exists()]
+    if not ready:
+        raise HTTPException(400, "no videos have candidates yet")
+    j = new_job("train", "train + predict all videos")
+
+    def go():
+        ok = sh(j, cli("actions", GAME_ID, "--holdout"), "train per video, hold-out (honest numbers)")
+        ok = ok and sh(j, cli("actions", GAME_ID), "train on everything, predict all")
+        finish(j, ok)
+
+    threading.Thread(target=go, daemon=True).start()
+    return j
+
+
+@app.get("/api/jobs")
+def api_jobs():
+    now = time.time()
+    return [{**{k: v for k, v in j.items() if k != "pid"}, "elapsed": round((j["ended"] or now) - j["started"])}
+            for j in sorted(JOBS.values(), key=lambda j: -j["started"])][:30]
+
+
+@app.get("/api/jobs/{jid}/log")
+def api_job_log(jid: str):
+    j = JOBS.get(jid)
+    if not j:
+        raise HTTPException(404)
+    p = Path(j["log"])
+    txt = p.read_text(errors="replace") if p.exists() else ""
+    return Response(txt[-20000:], media_type="text/plain")
+
+
+@app.post("/api/jobs/{jid}/stop")
+def api_job_stop(jid: str):
+    import os
+    import signal
+
+    j = JOBS.get(jid)
+    if j and j["state"] == "running" and j.get("pid"):
+        try:
+            os.kill(j["pid"], signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        finish(j, False)
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ labelling
+
+@app.get("/api/sets/{sid}/label/next")
+def api_label_next(sid: str, after: int = -1):
+    g = game()
+    cands = g.set(sid).work / "candidates.csv"
+    if not cands.exists():
+        raise HTTPException(404, "run the analysis first (candidates)")
+    c = pd.read_csv(cands).sort_values("frame").drop_duplicates("frame")
+    lab = g.root / f"{sid}_touch_labels.csv"
+    done = set(pd.read_csv(lab).frame) if lab.exists() else set()
+    fps = set_state(sid).get("fps") or 30.0
+    todo = c[~c.frame.isin(done)]
+    nxt = todo[todo.frame > after]
+    if nxt.empty:
+        nxt = todo
+    if nxt.empty:
+        return {"done": True, "total": len(c), "labelled": len(done)}
+    r = nxt.iloc[0]
+    return {"frame": int(r.frame), "time_s": round(r.frame / fps, 2), "xy": r.get("image_xy"), "total": len(c),
+            "labelled": len(done)}
+
+
+@app.post("/api/sets/{sid}/label")
+async def api_label(sid: str, req: Request):
+    b = await req.json()
+    label, team = b.get("label"), b.get("team")
+    if label not in LABELS + ["point"]:
+        raise HTTPException(400, "bad label")
+    g = game()
+    lab = g.root / f"{sid}_touch_labels.csv"
+    fps = set_state(sid).get("fps") or 30.0
+    f = int(b["frame"])
+    old = pd.read_csv(lab) if lab.exists() else pd.DataFrame(columns=["frame", "time_s", "label", "team", "player_id", "group"])
+    if "group" not in old:
+        old["group"] = old.frame
+    old["group"] = old.group.fillna(old.frame)
+    frames = [f]
+    if label != "point":  # unlabelled candidates whose clips overlap this one are the same touch
+        c = pd.read_csv(g.set(sid).work / "candidates.csv").frame
+        near = c[(c - f).abs() <= LABEL_SPREAD_S * fps]
+        frames += [int(x) for x in near if x != f and x not in set(old.frame)]
+    rows = pd.DataFrame([{"frame": x, "time_s": round(x / fps, 2), "label": label,
+                          "team": team if label != "no-touch" else None, "player_id": None, "group": f} for x in frames])
+    old = old[(old.frame != f) & (old.group != f)]  # relabelling replaces the touch's whole group
+    pd.concat([old, rows], ignore_index=True).sort_values("frame").to_csv(lab, index=False)
+    return {"ok": True, "labelled": len(frames)}
+
+
+@app.delete("/api/sets/{sid}/label/{frame}")
+def api_label_undo(sid: str, frame: int):
+    lab = game().root / f"{sid}_touch_labels.csv"
+    if lab.exists():
+        d = pd.read_csv(lab)
+        grp = d.group.fillna(d.frame) if "group" in d else d.frame
+        d[(d.frame != frame) & (grp != frame)].to_csv(lab, index=False)  # the touch and its spread copies
+    return {"ok": True}
+
+
+STATIC = Path(__file__).parent / "web_static"
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return (STATIC / "index.html").read_text()
+
+
+def main(host: str = "0.0.0.0", port: int = 8000):
+    import uvicorn
+
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()
