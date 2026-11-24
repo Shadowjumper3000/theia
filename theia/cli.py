@@ -358,6 +358,9 @@ def cmd_actions(args):
         fps = inputs[sid]["meta"]["fps"]
         sp = game.set(sid)
         cands = pd.read_csv(sp.work / "candidates.csv").drop_duplicates("frame")[["frame", "image_xy"]]
+        pred, _ = model.predict(inputs[sid]["frames"], inputs[sid]["img"], inputs[sid]["traj"])
+        pred[["frame", "action", "action_p", "p_a", "img_action", "traj_action", "disagree", "uncertainty"]].to_csv(sp.work / "uncertainty.csv", index=False)
+        touches = touches.merge(pred[["frame", "disagree", "uncertainty"]], on="frame", how="left")
         touches = touches.merge(cands, on="frame", how="left").assign(time_s=(touches.frame / fps).round(2))
         touches.to_csv(sp.out("ball_touches.csv"), index=False)
         log = rally_log(rallies, fps)

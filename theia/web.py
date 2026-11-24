@@ -443,7 +443,7 @@ async def api_link(req: Request):
 
 
 @app.put("/api/upload")
-async def api_upload(request: Request, name: str, role: str = "game"):
+async def api_upload(request: Request, name: str, role: str = "game", match: str = ""):
     if role not in ROLES or Path(name).suffix.lower() not in VIDEO_EXT:
         raise HTTPException(400, "bad role or file type")
     d = uploads() / role
@@ -453,7 +453,10 @@ async def api_upload(request: Request, name: str, role: str = "game"):
         async for chunk in request.stream():
             f.write(chunk)
     Path(str(dst) + ".part").replace(dst)
-    return {"set": register(dst, role)}
+    sid = register(dst, role)
+    if match.strip():
+        assign_match(sid, match.strip())
+    return {"set": sid}
 
 
 @app.post("/api/sets/{sid}/run")
@@ -503,6 +506,8 @@ def match_rallies(mid: str) -> list[dict]:
             continue
         R = pd.read_csv(rp)
         T = pd.read_csv(tp) if tp.exists() else pd.DataFrame(columns=["frame", "decoded", "decoded_team"])
+        if "disagree" not in T:
+            T["disagree"] = False
         fps = json.loads((g.set(sid).work / "meta.json").read_text())["fps"]
         for r in R.itertuples():
             if r.winner in score:
@@ -512,7 +517,8 @@ def match_rallies(mid: str) -> list[dict]:
                          "end_s": float(r.end_s), "serving_team": r.serving_team, "touches": int(r.touches),
                          "sequence": r.sequence, "winner": r.winner if r.winner in score else None, "end": r.end,
                          "score_A": score["A"], "score_B": score["B"],
-                         "touch_list": [{"time_s": round(x.frame / fps, 2), "action": x.decoded, "team": x.decoded_team}
+                         "touch_list": [{"time_s": round(x.frame / fps, 2), "action": x.decoded, "team": x.decoded_team,
+                                         "flag": bool(x.disagree)}
                                         for x in t.itertuples()]})
         offset += int(R.rally.max())
     return rows
@@ -581,32 +587,43 @@ def api_rally_clip(mid: str, n: int):
 
 def match_players(mid: str) -> dict:
     """Near-team touches per shirt number from `theia who`. Numbers read fewer than 2 times in the whole
-    match are dropped as OCR noise; touches whose number was not readable count only towards coverage."""
+    match are dropped as OCR noise; touches whose number was not readable count only towards coverage.
+    A rally's last touch decides: by the near team in a rally it won = kill (attack) or ace (serve, <= 2 touches);
+    in a rally it lost = an error of that touch's type."""
     from .who import vote
 
     out = home() / "output" / GAME_ID
     parts = [(sid, pd.read_csv(out / f"{sid}_ball_players.csv")) for sid in match_sets(mid)
-             if (out / f"{sid}_ball_players.csv").exists()]
+             if (out / f"{sid}_ball_players.csv").exists() and (out / f"{sid}_ball_touches.csv").exists()]
     if not parts:
         return {}
     keep = vote(pd.concat([p for _, p in parts]))
     res, total, read = {}, 0, 0
+    fresh = lambda: {"touches": 0, "actions": {}, "kills": 0, "aces": 0, "errors": {}}
     for sid, p in parts:
-        R = pd.read_csv(out / f"{sid}_ball_rallies.csv")
+        R, T = pd.read_csv(out / f"{sid}_ball_rallies.csv"), pd.read_csv(out / f"{sid}_ball_touches.csv")
         fps = json.loads((game().set(sid).work / "meta.json").read_text())["fps"]
+        num = {int(r.frame): int(r.number) for r in p.itertuples() if r.number in keep}
         total += len(p)
-        last = {}  # winning attack = the near team's last touch of a rally it won
-        for r in R[R.winner == "A"].itertuples():
-            q = p[(p.time_s >= r.start_s) & (p.time_s <= r.end_s + 1 / fps)]
-            if len(q):
-                last[int(q.frame.iloc[-1])] = True
+        read += len(num)
         for r in p[p.number.isin(keep)].itertuples():
-            read += 1
-            d = res.setdefault(int(r.number), {"touches": 0, "actions": {}, "kills": 0})
+            d = res.setdefault(int(r.number), fresh())
             d["touches"] += 1
             d["actions"][r.action] = d["actions"].get(r.action, 0) + 1
-            if r.action == "attack" and last.get(int(r.frame)):
-                d["kills"] += 1
+        for r in R.itertuples():
+            t = T[(T.frame >= int(r.start_s * fps) - 1) & (T.frame <= int(r.end_s * fps) + 1)].sort_values("frame")
+            if t.empty or r.winner not in ("A", "B"):
+                continue
+            last, first = t.iloc[-1], t.iloc[0]
+            n_last, n_first = num.get(int(last.frame)), num.get(int(first.frame))
+            if last.decoded_team == "A" and n_last is not None:
+                d = res.setdefault(n_last, fresh())
+                if r.winner == "A" and last.decoded == "attack":
+                    d["kills"] += 1
+                if r.winner == "B":
+                    d["errors"][last.decoded] = d["errors"].get(last.decoded, 0) + 1
+            if r.winner == "A" and r.serving_team == "A" and r.touches <= 2 and n_first is not None:
+                res.setdefault(n_first, fresh())["aces"] += 1
     return {"coverage": [read, total], "numbers": dict(sorted(res.items(), key=lambda kv: -kv[1]["touches"]))}
 
 
@@ -617,7 +634,8 @@ def api_analytics(mid: str):
     rows = match_rallies(mid)
     teams = team_names(match_sets(mid)[0]) if match_sets(mid) else {"A": "A", "B": "B"}
     st = {k: {"points": 0, "points_serving": 0, "rallies_serving": 0, "points_receiving": 0, "rallies_receiving": 0,
-              "kills": 0, "block_points": 0, "quick_serve_points": 0, "actions": {}, "longest_streak": 0} for k in "AB"}
+              "kills": 0, "block_points": 0, "quick_serve_points": 0, "serve_errors": 0, "errors": {},
+              "actions": {}, "longest_streak": 0} for k in "AB"}
     streak = {"A": 0, "B": 0}
     for r in rows:
         w, srv = r["winner"], r["serving_team"]
@@ -640,6 +658,11 @@ def api_analytics(mid: str):
                 st[w]["block_points"] += 1
             if w == srv and r["touches"] <= 2:
                 st[w]["quick_serve_points"] += 1
+            if w == rec and r["touches"] <= 1:  # the serve was the only touch and the other team got the point
+                st[srv]["serve_errors"] += 1
+            if last and last["team"] in st and last["team"] != w:  # the losing team made the last touch
+                e = st[last["team"]]["errors"]
+                e[last["action"]] = e.get(last["action"], 0) + 1
     longest = max(rows, key=lambda r: r["touches"], default=None)
     return {"teams": teams, "rallies": len(rows), "decided": sum(1 for r in rows if r["winner"]), "stats": st,
             "avg_touches": round(sum(r["touches"] for r in rows) / len(rows), 1) if rows else 0,
@@ -681,11 +704,9 @@ async def api_set_winner(sid: str, req: Request):
     return {"ok": True}
 
 
-@app.put("/api/sets/{sid}/match")
-async def api_set_match(sid: str, req: Request):
-    """Put a video into a match ("DUWO07 vs WSV"); the first name of "X vs Y" is our team.
-    An empty title makes it its own match again."""
-    title = ((await req.json()).get("title") or "").strip()
+def assign_match(sid: str, title: str) -> None:
+    """Put a video into a match ("DUWO08 vs WSV"); the first name of "X vs Y" is our team.
+    An empty title makes it untagged again."""
     g = game()
     cfg = g.load()
     g.set_config(sid)
@@ -698,6 +719,11 @@ async def api_set_match(sid: str, req: Request):
     else:
         cfg["sets"][sid].pop("match", None)
     g.save(cfg)
+
+
+@app.put("/api/sets/{sid}/match")
+async def api_set_match(sid: str, req: Request):
+    assign_match(sid, ((await req.json()).get("title") or "").strip())
     return {"ok": True}
 
 
@@ -763,27 +789,65 @@ def api_job_stop(jid: str):
 
 # ------------------------------------------------------------------ labelling
 
-@app.get("/api/sets/{sid}/label/next")
-def api_label_next(sid: str, after: int = -1):
-    g = game()
-    cands = g.set(sid).work / "candidates.csv"
-    if not cands.exists():
-        raise HTTPException(404, "run the analysis first (candidates)")
-    c = pd.read_csv(cands).sort_values("frame").drop_duplicates("frame")
-    lab = g.root / f"{sid}_touch_labels.csv"
-    done = set(pd.read_csv(lab).frame) if lab.exists() else set()
-    fps = set_state(sid).get("fps") or 30.0
-    todo = c[~c.frame.isin(done)]
-    nxt = todo[todo.frame > after]
-    if nxt.empty:
-        nxt = todo
-    if nxt.empty:
-        return {"done": True, "total": len(c), "labelled": len(done)}
-    r = nxt.iloc[0]
+@app.get("/api/label/next")
+def api_label_next(skip: str = ""):
+    """The next candidate to label over all videos: where the image and trajectory models disagree first, then
+    the least certain; videos not analysed yet come last, in order. `skip` = comma list of set/frame."""
     from .actions import split_of
 
-    return {"frame": int(r.frame), "time_s": round(r.frame / fps, 2), "xy": r.get("image_xy"), "total": len(c),
-            "labelled": len(done), "split": str(split_of(sid, [r.frame], fps)[0])}
+    g = game()
+    skipped = set(skip.split(","))
+    best, total, done = None, 0, 0
+    for sid in g.sets():
+        cands = g.set(sid).work / "candidates.csv"
+        if not cands.exists():
+            continue
+        c = pd.read_csv(cands).sort_values("frame").drop_duplicates("frame")
+        lab = g.root / f"{sid}_touch_labels.csv"
+        have = set(pd.read_csv(lab).frame) if lab.exists() else set()
+        total, done = total + len(c), done + len(c[c.frame.isin(have)])
+        todo = c[~c.frame.isin(have) & ~(sid + "/" + c.frame.astype(str)).isin(skipped)]
+        if todo.empty:
+            continue
+        u = g.set(sid).work / "uncertainty.csv"
+        if u.exists():
+            todo = todo.merge(pd.read_csv(u), on="frame", how="left")
+        for col, val in (("disagree", False), ("uncertainty", -1.0)):
+            if col not in todo:
+                todo[col] = val
+        todo["disagree"] = todo.disagree.fillna(False).astype(bool)
+        todo["rank"] = todo.disagree * 2 + todo.uncertainty.fillna(-1.0)
+        r = todo.sort_values(["rank", "frame"], ascending=[False, True]).iloc[0]
+        if best is None or r["rank"] > best[1]["rank"]:
+            best = (sid, r)
+    if best is None:
+        return {"done": True, "total": total, "labelled": done}
+    sid, r = best
+    fps = set_state(sid).get("fps") or 30.0
+    why = (f"models disagree: image says {r.img_action}, ball path says {r.traj_action}" if r.disagree
+           else f"model unsure ({round(100 * (1 - r.uncertainty))}% sure of {r.action})" if r.uncertainty >= 0 else "next in order")
+    pred = None
+    if r.uncertainty >= 0:  # the model's own opinion of this candidate, drawn over the video
+        pa = r.get("p_a")
+        pred = {"action": r.action, "certainty": round(float(r.get("action_p", 1 - r.uncertainty)), 3),
+                "team": None if pa is None or pd.isna(pa) else ("A" if pa >= 0.5 else "B"),
+                "team_certainty": None if pa is None or pd.isna(pa) else round(float(max(pa, 1 - pa)), 3),
+                "image": r.img_action, "path": r.traj_action}
+    return {"set": sid, "label": set_label(sid), "frame": int(r.frame), "time_s": round(r.frame / fps, 2),
+            "xy": r.get("image_xy"), "total": total, "labelled": done, "why": why, "pred": pred,
+            "split": str(split_of(sid, [r.frame], fps)[0])}
+
+
+@app.get("/api/sets/{sid}/ball")
+def api_ball(sid: str, t: float, span: float = 1.4):
+    """Ball boxes (source pixels) around time t, to draw over the labelling video, plus the source size."""
+    sp = game().set(sid)
+    m = json.loads((sp.work / "meta.json").read_text())
+    b = pd.read_csv(sp.work / "balls_vballnet.csv")
+    f0, f1 = (t - span) * m["fps"], (t + span) * m["fps"]
+    b = b[(b.frame >= f0) & (b.frame <= f1)]
+    return {"w": m["width"], "h": m["height"], "fps": m["fps"],
+            "balls": [{"t": round(r.frame / m["fps"], 3), "x": r.x, "y": r.y, "w": r.w, "h": r.h} for r in b.itertuples()]}
 
 
 @app.get("/api/model/eval")

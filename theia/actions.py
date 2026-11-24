@@ -149,12 +149,17 @@ class ActionModel:
     def predict(self, frames: np.ndarray, img: np.ndarray, traj: np.ndarray) -> tuple[pd.DataFrame, np.ndarray]:
         """Per candidate: action, p_touch, p_a; plus the (n, len(TOUCHES)) touch-type probabilities."""
         z = self.pca.transform(img)
-        pa = np.sqrt(self.act_img.predict_proba(z) * self.act_traj.predict_proba(traj))
+        p_img, p_traj = self.act_img.predict_proba(z), self.act_traj.predict_proba(traj)
+        pa = np.sqrt(p_img * p_traj)
         pa /= pa.sum(1, keepdims=True)
         pt = np.sqrt(self.team_img.predict_proba(z) * self.team_traj.predict_proba(np.hstack([traj, z[:, :32]])))
         p_a = pt[:, list(self.team_img.classes_).index("A")] / pt.sum(1)
-        out = pd.DataFrame({"frame": frames, "action": np.array(self.classes)[pa.argmax(1)], "action_p": pa.max(1),
-                            "p_touch": 1 - pa[:, self.classes.index("no-touch")], "p_a": p_a})
+        names = np.array(self.classes)
+        out = pd.DataFrame({"frame": frames, "action": names[pa.argmax(1)], "action_p": pa.max(1),
+                            "p_touch": 1 - pa[:, self.classes.index("no-touch")], "p_a": p_a,
+                            # the two views as separate opinions: where they differ, a person should look
+                            "img_action": names[p_img.argmax(1)], "traj_action": names[p_traj.argmax(1)],
+                            "disagree": p_img.argmax(1) != p_traj.argmax(1), "uncertainty": 1 - pa.max(1)})
         touch = pa[:, [self.classes.index(a) if a in self.classes else 0 for a in TOUCHES]]
         return out, touch / touch.sum(1, keepdims=True).clip(1e-9)
 
