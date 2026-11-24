@@ -542,7 +542,8 @@ def human_labels(sid: str) -> pd.DataFrame:
     return h[h.frame == h.group][["frame", "label", "team"]]
 
 
-def touch_entries(t: pd.DataFrame, H: pd.DataFrame, a: int, b: int, fps: float) -> list[dict]:
+def touch_entries(t: pd.DataFrame, H: pd.DataFrame, a: int, b: int, fps: float, nums: dict | None = None,
+                  names: dict | None = None) -> list[dict]:
     """Touches of a rally: the model's, overridden by hand labels within 0.8 s, plus hand-labelled touches the model missed."""
     H = H[(H.frame >= a) & (H.frame <= b) & (H.label != "ignore")]
     used, out = set(), []
@@ -559,7 +560,27 @@ def touch_entries(t: pd.DataFrame, H: pd.DataFrame, a: int, b: int, fps: float) 
         if int(h.frame) not in used and h.label not in ("no-touch", "point"):
             out.append({"frame": int(h.frame), "time_s": round(h.frame / fps, 2), "action": h.label, "team": h.team,
                         "flag": False, "human": True, "removed": False, "added": True})
+    nums, names = nums or {}, names or {}
+    for e in out:  # shirt number only exists for the near team (see who.py)
+        f = next((q for q in range(e["frame"] - 3, e["frame"] + 4) if q in nums), None)
+        e["number"] = nums[f] if f is not None and e["team"] == "A" else None
+        e["player"] = names.get(e["number"])
     return sorted(out, key=lambda e: e["frame"])
+
+
+def shirt_numbers(mid: str) -> tuple[dict, dict]:
+    """({set: {frame: number}}, {number: name}): the numbers read at least twice in the match (and on the
+    scoresheet roster if there is one) and the roster's names."""
+    from .who import vote
+
+    out = home() / "output" / GAME_ID
+    names = roster_of(mid)
+    P = {sid: pd.read_csv(out / f"{sid}_ball_players.csv") for sid in match_sets(mid) if (out / f"{sid}_ball_players.csv").exists()}
+    if not P:
+        return {}, names
+    keep = set(vote(pd.concat(P.values())))
+    keep = {n for n in keep if n in names} if names else keep
+    return {sid: {int(r.frame): int(r.number) for r in p.itertuples() if r.number in keep} for sid, p in P.items()}, names
 
 
 def match_rallies(mid: str) -> list[dict]:
@@ -568,6 +589,7 @@ def match_rallies(mid: str) -> list[dict]:
     out = home() / "output" / GAME_ID
     g = game()
     rows, offset, score = [], 0, {"A": 0, "B": 0}
+    nums, names = shirt_numbers(mid)
     for pos, sid in enumerate(match_sets(mid), 1):
         rp, tp = out / f"{sid}_ball_rallies.csv", out / f"{sid}_ball_touches.csv"
         if not rp.exists():
@@ -591,7 +613,8 @@ def match_rallies(mid: str) -> list[dict]:
                          "score_A": score["A"], "score_B": score["B"],
                          "clip_a": max(0.0, float(r.start_s) - 4.0), "fps": fps,
                          "touch_list": touch_entries(t, H, int((r.start_s - 1) * fps),
-                                                     int(min(r.end_s + 3, (nxt - 2) if nxt else 1e9) * fps), fps)})
+                                                     int(min(r.end_s + 3, (nxt - 2) if nxt else 1e9) * fps), fps,
+                                                     nums.get(sid), names)})
         offset += int(R.rally.max())
     return rows
 
@@ -775,6 +798,25 @@ def api_analytics(mid: str):
             "longest": {"n": longest["n"], "touches": longest["touches"]} if longest else None,
             "lead": [r["score_A"] - r["score_B"] for r in rows],
             "players": match_players(mid)}
+
+
+@app.get("/api/matches/{mid}/highlights")
+def api_highlights(mid: str):
+    """The match's highlight clips with who is in them (shirt number, name) and what they are (kill, attack, block, ...)."""
+    out = home() / "output" / GAME_ID
+    nums, names = shirt_numbers(mid)
+    res = []
+    for c in read_csv(out / f"{mid}_clips" / "clips.csv"):
+        sid, pk = c["set"], float(c["peak_s"])
+        tp = out / f"{sid}_ball_touches.csv"
+        fps = json.loads((game().set(sid).work / "meta.json").read_text())["fps"]
+        T = pd.read_csv(tp) if tp.exists() else pd.DataFrame(columns=["frame", "decoded", "decoded_team"])
+        near = T[(T.decoded_team == "A") & ((T.frame / fps - pk).abs() < 1.2)]
+        kind = "kill" if c.get("kill") else (near.iloc[(near.frame / fps - pk).abs().argmin()].decoded if len(near) else "attack")
+        who = sorted({n for f, n in nums.get(sid, {}).items() if pk - 1.5 <= f / fps <= pk + 1.0})
+        res.append({"file": c["file"], "rally": c["match_rally"], "type": kind, "numbers": who,
+                    "players": [{"number": n, "name": names.get(n)} for n in who]})
+    return res
 
 
 @app.get("/api/matches/{mid}/reel")
