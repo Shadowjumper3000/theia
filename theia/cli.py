@@ -484,7 +484,7 @@ def cmd_reel(args):
         out = game.output / f"player_{args.player}_reel.mp4"
         info = make_reel(parts, out, args.seed or str(args.player), pl["name"], args.length, "A", args.song) if parts else None
         if info is None:
-            raise SystemExit(f"no reel for {pl["name"]}: no moment in a rally their team won where the shirt number is read and the player is in contact with the ball (needs `theia who`, a scoresheet roster and a hype song)")
+            raise SystemExit(f"no reel for {pl['name']}: no moment in a rally their team won where the shirt number is read and the player is in contact with the ball (needs `theia who`, a scoresheet roster and a hype song)")
         print(f"[{pl['name']}] {info['length_s']}s reel -> {out}")
         return
     for mid, sets in match_groups(game, args.sets).items():
