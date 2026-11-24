@@ -156,11 +156,12 @@ function playersPanel(t,p){if(!p||!p.numbers)return '<div class="panel"><h2>By s
   ${Object.entries(p.numbers).map(([n,d])=>`<tr><td>${n}</td><td>${d.touches}</td><td>${d.actions.serve||0}</td><td>${d.aces}</td><td>${e(d,'serve')}</td><td>${d.actions.attack||0}</td><td>${d.kills}</td><td>${e(d,'attack')}</td><td>${d.actions.reception||0}</td><td>${e(d,'reception')}</td><td>${oth(d)}</td></tr>`).join('')}</table></div></div>`}
 
 const KEYMAP={s:['serve','A'],r:['reception','A'],t:['set','A'],a:['attack','A'],b:['block','A'],d:['dig','A'],f:['free-ball','A'],
- 1:['serve','B'],2:['reception','B'],3:['set','B'],4:['attack','B'],5:['block','B'],6:['dig','B'],7:['free-ball','B'],n:['no-touch',null]};
+ 1:['serve','B'],2:['reception','B'],3:['set','B'],4:['attack','B'],5:['block','B'],6:['dig','B'],7:['free-ball','B'],n:['no-touch',null],o:['ignore',null]};
 const ACTS=[['serve','Serve','s',1],['reception','Reception','r',2],['set','Set','t',3],['attack','Attack','a',4],['block','Block','b',5],['dig','Dig','d',6],['free-ball','Free ball','f',7]];
 const keyOf=(a,t)=>a=='no-touch'?'n':(ACTS.find(x=>x[0]==a)||[])[t=='B'?3:2];
 $('#keys').innerHTML='<tr><th>Action</th><th>Near team</th><th>Far team</th></tr>'+ACTS.map(([a,n,k,f])=>`<tr><td>${n}</td><td><button data-k="${k}" onclick="lab('${k}')"><b>${k}</b> ${n}</button></td><td><button data-k="${f}" onclick="lab('${f}')"><b>${f}</b> ${n}</button></td></tr>`).join('')
- +'<tr><td>Not a touch</td><td colspan="2"><button data-k="n" onclick="lab(\'n\')"><b>n</b> Not a touch</button></td></tr>';
+ +'<tr><td>Not a touch</td><td colspan="2"><button data-k="n" onclick="lab(\'n\')"><b>n</b> Not a touch</button></td></tr>'
+ +'<tr><td>Out of play</td><td colspan="2"><button data-k="o" onclick="lab(\'o\')"><b>o</b> Warm-up or passing around</button></td></tr>';
 async function labNext(){try{cur=await api('/label/next?skip='+skipped.join(','))}catch(e){$('#lhead').textContent=e;cur=null;return}
  try{const e=await api('/model/eval');$('#leval').textContent=e.validation&&e.validation.labels?`Held out: validation ${e.validation.labels} labels, touch type ${Math.round(100*e.validation.touch_type_acc)}% right; test ${e.test.labels} labels, ${Math.round(100*(e.test.touch_type_acc||0))}% right.`:'No held-out accuracy yet.'}catch(e){}
  if(cur.preparing){$('#lhead').textContent=`Preparing video previews for ${cur.preparing} more videos (a few minutes each). Try again shortly.`;$('#lv').removeAttribute('src');$('#lbelief').textContent='';ball=null;return}

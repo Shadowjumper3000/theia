@@ -882,7 +882,7 @@ def api_model_eval():
 async def api_label(sid: str, req: Request):
     b = await req.json()
     label, team = b.get("label"), b.get("team")
-    if label not in LABELS + ["point"]:
+    if label not in LABELS + ["point", "ignore"]:
         raise HTTPException(400, "bad label")
     g = game()
     lab = g.root / f"{sid}_touch_labels.csv"
@@ -898,7 +898,7 @@ async def api_label(sid: str, req: Request):
         near = c[(c - f).abs() <= LABEL_SPREAD_S * fps]
         frames += [int(x) for x in near if x != f and x not in set(old.frame)]
     rows = pd.DataFrame([{"frame": x, "time_s": round(x / fps, 2), "label": label,
-                          "team": team if label != "no-touch" else None, "player_id": None, "group": f} for x in frames])
+                          "team": team if label not in ("no-touch", "ignore") else None, "player_id": None, "group": f} for x in frames])
     old = old[(old.frame != f) & (old.group != f)]  # relabelling replaces the touch's whole group
     pd.concat([old, rows], ignore_index=True).sort_values("frame").to_csv(lab, index=False)
     return {"ok": True, "labelled": len(frames)}
