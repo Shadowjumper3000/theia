@@ -23,7 +23,7 @@ details.match>div{padding:0 14px 12px}details.rally{margin-left:8px}details.rall
 video{width:100%;max-width:640px;background:#000;display:block;margin:8px 0;border-radius:4px}
 .mut{color:var(--mut)}.bad{color:var(--bad)}.ok{color:var(--ok)}.hidden{display:none}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
 pre{background:#10141a;padding:8px;max-height:220px;overflow:auto;font-size:12px;white-space:pre-wrap;border-radius:4px}
-#stage{position:relative}.two{display:grid;gap:16px;align-items:start}.two .panel{margin:0}@media(min-width:900px){.two{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}main{max-width:1200px}}#stage video{max-width:none;margin:0}#ov{position:absolute;left:0;top:0;pointer-events:none}
+#stage{position:relative}.two{display:grid;gap:16px;align-items:start}.two .panel{margin:0}@media(min-width:900px){.two{grid-template-columns:minmax(0,5fr) minmax(0,2fr)}main.wide{max-width:1500px}}#stage video{max-width:none;margin:0}#ov{position:absolute;left:0;top:0;pointer-events:none}
 #keys td{padding:4px 8px 4px 0}#keys button{width:100%;padding:8px 10px;text-align:left}#keys b{display:inline-block;min-width:1.4em;color:var(--acc)}#keys button.pred{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
 #add{position:absolute;right:16px;top:44px;z-index:5;width:min(420px,calc(100% - 32px));box-shadow:0 6px 20px #0008}
 #drawer{position:fixed;left:0;right:0;bottom:0;z-index:4;background:linear-gradient(180deg,#1f2630,#181e26);border-top:1px solid var(--line);max-height:50vh;overflow:auto;padding:8px 16px}
@@ -69,7 +69,7 @@ const $=s=>document.querySelector(s),api=(p,o)=>fetch('/api'+p,o).then(r=>r.ok?r
 let sets=[],view='lib',cur=null,logJob=null,matches=[],q='',prevRun=0,skipped=[],lastLab=null,ball=null;
 const put=(p,b)=>api(p,{method:'PUT',body:JSON.stringify(b)});
 document.querySelectorAll('nav a[data-v]').forEach(a=>a.onclick=()=>show(a.dataset.v));
-function show(v){view=v;document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('hidden',s.id!=v));
+function show(v){view=v;$('main').classList.toggle('wide',v=='lab');document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('hidden',s.id!=v));
  document.querySelectorAll('nav a[data-v]').forEach(a=>a.classList.toggle('on',a.dataset.v==v));
  if(v=='lib')loadMatches();if(v=='ana')anaInit();if(v=='lab')labNext()}
 const fmt=s=>{s=Math.round(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
@@ -110,7 +110,7 @@ function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b
  b.innerHTML=`<table><tr><th>Set</th><th>Counted</th><th>Won by</th><th>Check</th><th>Range (s)</th><th></th></tr>${m.videos.map(v=>`<tr><td>${v.label.split(' - ').pop()}</td>
   <td>${v.analysed?v.score_A+' - '+v.score_B:'not analysed'}</td>
   <td><select onchange="put('/sets/${v.id}/winner',{winner:this.value}).then(loadMatches)"><option value="">?</option>${opt(v,'A')}${opt(v,'B')}</select></td>
-  <td>${v.review?`<span class="bad">${v.review}</span>`:v.actual&&v.counted&&v.actual!=v.counted?`<span class="bad">analysis says ${T(m,v.counted)}</span>`:v.actual&&v.counted?'<span class="ok">agrees</span>':''}</td>
+  <td>${v.ignored?`<div class="mut">${v.ignored} rallies after the set's last point ignored</div>`:''}${v.review?`<span class="bad">${v.review}</span>`:v.actual&&v.counted&&v.actual!=v.counted?`<span class="bad">analysis says ${T(m,v.counted)}</span>`:v.actual&&v.counted?'<span class="ok">agrees</span>':''}</td>
   <td>${rangeCells(st(v))}</td><td><button onclick="run('${v.id}')">Run</button> <a href="/api/sets/${v.id}/xlsx" style="color:var(--acc)">xlsx</a>
    <button title="Remove from this match" onclick="put('/sets/${v.id}/match',{title:''}).then(()=>{loadMatches();refresh()})">Untag</button></td></tr>`).join('')}</table>
   <div class="row"><button onclick="post('/sets/${m.first_set}/reel')">${m.reel?'New reel':'Make reel'}</button><button onclick="post('/sets/${m.first_set}/clips')">Re-cut highlights</button></div>

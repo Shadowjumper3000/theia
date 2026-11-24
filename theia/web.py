@@ -501,10 +501,7 @@ def api_reel(sid: str):
     return j
 
 
-def legal_score(a: int, b: int, target: int) -> bool:
-    """A finished set: first to `target` with two clear points (deuce goes on until the lead is exactly two)."""
-    hi, lo = max(a, b), min(a, b)
-    return hi >= target and (hi - lo == 2 if hi > target else hi - lo >= 2)
+from .actions import legal_score, set_target, trim_to_set_end  # noqa: E402
 
 
 def match_sets(mid: str) -> list[str]:
@@ -518,11 +515,13 @@ def match_rallies(mid: str) -> list[dict]:
     out = home() / "output" / GAME_ID
     g = game()
     rows, offset, score = [], 0, {"A": 0, "B": 0}
-    for sid in match_sets(mid):
+    for pos, sid in enumerate(match_sets(mid), 1):
         rp, tp = out / f"{sid}_ball_rallies.csv", out / f"{sid}_ball_touches.csv"
         if not rp.exists():
             continue
         R = pd.read_csv(rp)
+        full = R
+        R = trim_to_set_end(R, set_target(pos))  # nothing after the set's last point counts
         T = pd.read_csv(tp) if tp.exists() else pd.DataFrame(columns=["frame", "decoded", "decoded_team"])
         if "disagree" not in T:
             T["disagree"] = False
@@ -538,7 +537,7 @@ def match_rallies(mid: str) -> list[dict]:
                          "touch_list": [{"time_s": round(x.frame / fps, 2), "action": x.decoded, "team": x.decoded_team,
                                          "flag": bool(x.disagree)}
                                         for x in t.itertuples()]})
-        offset += int(R.rally.max())
+        offset += int(full.rally.max())
     return rows
 
 
@@ -563,8 +562,12 @@ def api_matches():
         for v in videos:
             if v["analysed"]:
                 v["score_A"], v["score_B"], prev = v["score_A"] - prev["A"], v["score_B"] - prev["B"], {"A": v["score_A"], "B": v["score_B"]}
+        out_dir = home() / "output" / GAME_ID
         for i, v in enumerate(videos, 1):  # counted score that no finished set can have: the analysis missed or invented rallies
-            target = 15 if i == 5 else 25
+            target = set_target(i)
+            rp = out_dir / f"{v['id']}_ball_rallies.csv"
+            full = pd.read_csv(rp) if rp.exists() else None
+            v["ignored"] = len(full) - len(trim_to_set_end(full, target)) if full is not None else 0
             v["review"] = (f"counted {v['score_A']}-{v['score_B']}; a set ends at {target} with a two-point lead"
                            if v["analysed"] and not legal_score(v["score_A"], v["score_B"], target) else None)
         for v in videos:  # winner by rally count, to compare with the real result

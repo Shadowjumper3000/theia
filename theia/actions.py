@@ -202,6 +202,26 @@ def split_of(set_id: str, frames, fps: float) -> np.ndarray:
     return np.where(h < 70, "train", np.where(h < 85, "validation", "test"))
 
 
+def legal_score(a: int, b: int, target: int) -> bool:
+    """A finished set: first to `target` with two clear points (deuce goes on until the lead is exactly two)."""
+    hi, lo = max(a, b), min(a, b)
+    return hi >= target and (hi - lo == 2 if hi > target else hi - lo >= 2)
+
+
+def set_target(position: int) -> int:
+    """Points to win the set that is `position`-th (1-based) of its match: the fifth is played to 15."""
+    return 15 if position == 5 else 25
+
+
+def trim_to_set_end(rallies: pd.DataFrame, target: int) -> pd.DataFrame:
+    """Rallies up to the one that ends the set (first running score that is a finished set). What follows is
+    not part of the set (warm-up, the next set, rallies the analysis invented), so it must not count."""
+    for i, (a, b) in enumerate(zip(rallies.score_A, rallies.score_B)):
+        if legal_score(int(a), int(b), target):
+            return rallies.iloc[: i + 1]
+    return rallies
+
+
 # ---------------------------------------------------------------- rally grammar
 
 TOUCHES = ["serve", "reception", "set", "attack", "block", "dig", "free-ball"]

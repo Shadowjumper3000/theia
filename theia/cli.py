@@ -394,13 +394,15 @@ def _match_parts(game, mid: str, sets: list[str]) -> tuple[list[dict], str]:
     """Analysed sets of a match as inputs for clips.make_*, and the match title."""
     import pandas as pd
 
+    from .actions import set_target, trim_to_set_end
+
     parts = []
-    for sid in sets:
+    for pos, sid in enumerate(sets, 1):
         sp = game.set(sid)
         r, t = sp.out("ball_rallies.csv"), sp.out("ball_touches.csv")
         if r.exists() and t.exists():
             parts.append({"set": sid, "video": game.video_for(sid), "meta": json.loads((sp.work / "meta.json").read_text()),
-                          "rallies": pd.read_csv(r), "touches": pd.read_csv(t), "cands": pd.read_csv(sp.work / "candidates.csv"),
+                          "rallies": trim_to_set_end(pd.read_csv(r), set_target(pos)), "touches": pd.read_csv(t), "cands": pd.read_csv(sp.work / "candidates.csv"),
                           "balls": pd.read_csv(sp.work / "balls_vballnet.csv")})
     m = game.load().get("matches", {}).get(mid, {})
     return parts, m.get("title", mid) + (f" ({m['date']})" if m.get("date") else "")
