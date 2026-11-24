@@ -116,6 +116,26 @@ def _xy(v) -> tuple[float, float]:
 
 # ---------------------------------------------------------------- model
 
+SURE = 0.6  # a view counts as having an opinion above this; two sure views that differ are a real disagreement
+
+
+def prior_adjust(p: np.ndarray, iters: int = 100) -> tuple[np.ndarray, np.ndarray]:
+    """Class-prior correction by EM (Saerens et al. 2002). The model was fitted with equal class weights
+    (prior 1/K each); estimate the real class mix of the unlabelled candidates and re-weight to it."""
+    k = p.shape[1]
+    train, prior = np.full(k, 1 / k), np.full(k, 1 / k)
+    for _ in range(iters):
+        q = p * (prior / train)
+        q /= q.sum(1, keepdims=True)
+        new = q.mean(0)
+        done = np.abs(new - prior).max() < 1e-5
+        prior = new
+        if done:
+            break
+    q = p * (prior / train)
+    return q / q.sum(1, keepdims=True), prior
+
+
 class ActionModel:
     """Two views of a candidate, combined by geometric mean of their class probabilities:
     image features (frozen MobileNet, PCA, logistic regression) and the ball trajectory
@@ -146,12 +166,17 @@ class ActionModel:
         self.classes = list(self.act_img.classes_)
         return self
 
-    def predict(self, frames: np.ndarray, img: np.ndarray, traj: np.ndarray) -> tuple[pd.DataFrame, np.ndarray]:
-        """Per candidate: action, p_touch, p_a; plus the (n, len(TOUCHES)) touch-type probabilities."""
+    def predict(self, frames: np.ndarray, img: np.ndarray, traj: np.ndarray, adjust: bool = False
+                ) -> tuple[pd.DataFrame, np.ndarray]:
+        """Per candidate: action, p_touch, p_a; plus the (n, len(TOUCHES)) touch-type probabilities.
+        adjust=True re-weights the classes to the mix of these candidates (all of a video's, mostly non-touches):
+        the model learned from a hand-labelled sample with equal class weights, which over-calls touches."""
         z = self.pca.transform(img)
         p_img, p_traj = self.act_img.predict_proba(z), self.act_traj.predict_proba(traj)
         pa = np.sqrt(p_img * p_traj)
         pa /= pa.sum(1, keepdims=True)
+        if adjust:
+            pa, self.prior_ = prior_adjust(pa)
         pt = np.sqrt(self.team_img.predict_proba(z) * self.team_traj.predict_proba(np.hstack([traj, z[:, :32]])))
         p_a = pt[:, list(self.team_img.classes_).index("A")] / pt.sum(1)
         names = np.array(self.classes)
@@ -159,7 +184,8 @@ class ActionModel:
                             "p_touch": 1 - pa[:, self.classes.index("no-touch")], "p_a": p_a,
                             # the two views as separate opinions: where they differ, a person should look
                             "img_action": names[p_img.argmax(1)], "traj_action": names[p_traj.argmax(1)],
-                            "disagree": p_img.argmax(1) != p_traj.argmax(1), "uncertainty": 1 - pa.max(1)})
+                            "disagree": (p_img.argmax(1) != p_traj.argmax(1)) & (p_img.max(1) >= SURE) & (p_traj.max(1) >= SURE),
+                            "uncertainty": 1 - pa.max(1)})
         touch = pa[:, [self.classes.index(a) if a in self.classes else 0 for a in TOUCHES]]
         return out, touch / touch.sum(1, keepdims=True).clip(1e-9)
 
@@ -420,6 +446,6 @@ def evaluate(model: ActionModel, inputs: dict[str, dict]) -> dict:
 
 def run_set(model: ActionModel, d: dict, s) -> tuple[pd.DataFrame, list]:
     """Touches (decoded) and rallies for one set."""
-    pred, touch_p = model.predict(d["frames"], d["img"], d["traj"])
+    pred, touch_p = model.predict(d["frames"], d["img"], d["traj"], adjust=True)
     touches = decode_touches(pred, touch_p, d["meta"]["fps"], s.action_rally_gap_s, s.action_touch_threshold)
     return touches, rallies_from_touches(touches, d["meta"]["fps"], d["points"])

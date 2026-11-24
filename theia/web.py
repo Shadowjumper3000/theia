@@ -861,7 +861,12 @@ def api_label_next(skip: str = ""):
         todo["review"] = ""
         for a0, b0, why0 in flagged:  # candidates in a rally that needs a human look come first
             todo.loc[(todo.frame >= a0 * fps0) & (todo.frame <= b0 * fps0), "review"] = why0
-        todo["rank"] = todo.disagree * 2 + todo.uncertainty.fillna(-1.0) + (todo.review != "") * 10
+        if "img_action" in todo:  # both views say touch but name different ones: the most useful to label
+            typed = todo.disagree & (todo.img_action != "no-touch") & (todo.traj_action != "no-touch")
+        else:
+            typed = pd.Series(False, index=todo.index)
+        todo["typed"] = typed
+        todo["rank"] = typed * 3 + todo.disagree * 2 + todo.uncertainty.fillna(-1.0) + (todo.review != "") * 10
         r = todo.sort_values(["rank", "frame"], ascending=[False, True]).iloc[0]
         if best is None or r["rank"] > best[1]["rank"]:
             best = (sid, r)
@@ -869,7 +874,8 @@ def api_label_next(skip: str = ""):
         return {"preparing": waiting, "total": total, "labelled": done} if waiting else {"done": True, "total": total, "labelled": done}
     sid, r = best
     fps = set_state(sid).get("fps") or 30.0
-    why = (f"rally flagged: {r.review}" if r.review else f"models disagree: image says {r.img_action}, ball path says {r.traj_action}" if r.disagree
+    why = (f"rally flagged: {r.review}" if r.review else f"models disagree on the touch: image says {r.img_action}, ball path says {r.traj_action}" if r.typed
+           else f"models disagree: image says {r.img_action}, ball path says {r.traj_action}" if r.disagree
            else f"model unsure ({round(100 * (1 - r.uncertainty))}% sure of {r.action})" if r.uncertainty >= 0 else "next in order")
     pred = None
     if r.uncertainty >= 0:  # the model's own opinion of this candidate, drawn over the video
