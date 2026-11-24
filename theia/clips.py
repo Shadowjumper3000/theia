@@ -41,7 +41,7 @@ def _other(team: str) -> str:
 
 
 def rally_signals(rallies: pd.DataFrame, touches: pd.DataFrame, cands: pd.DataFrame, speed: pd.Series,
-                  loud_db: np.ndarray, fps: float, team: str = "A") -> pd.DataFrame:
+                  loud_db: np.ndarray, fps: float, team: str = "A", times=None) -> pd.DataFrame:
     """One row per attack of `team` (a spike candidate), from ball_rallies.csv, ball_touches.csv and
     candidates.csv (dv). Only points `team` won, and serves are not spikes. Signals of an attack:
       spike   ball speed change at the touch
@@ -70,6 +70,12 @@ def rally_signals(rallies: pd.DataFrame, touches: pd.DataFrame, cands: pd.DataFr
     for r in rallies.itertuples():
         a, b = int(r.start_s * fps), int(r.end_s * fps)
         t = dv[(dv.frame >= a) & (dv.frame <= b)]
+        if times is not None:  # one player's reel: only moments where that player is in contact with the ball
+            for tt in [x for x in times if r.start_s - 0.3 <= x <= r.end_s + 0.3]:
+                x = t.iloc[(t.frame / fps - tt).abs().argmin()] if len(t) else None
+                row(r, tt, 0.0 if x is None or pd.isna(x.dv) or x.decoded != "attack" else x.dv,
+                    kill=x is not None and x.decoded == "attack" and x.frame == t.frame.max())
+            continue
         atk = t[(t.decoded == "attack") & (t.decoded_team == team) & (t.frame / fps - r.start_s >= 0.5)]
         for x in atk.itertuples():
             row(r, x.frame / fps, x.dv, kill=x.frame == t.frame.max())
@@ -108,7 +114,7 @@ def score_parts(parts: list[dict], team: str = "A", audio_sr: int = 16000) -> pd
         fps = p["meta"]["fps"]
         loud = loudness_db(extract_audio(p["video"], 0.0, None, audio_sr), audio_sr)
         sig.append(rally_signals(p["rallies"], p["touches"], p["cands"], ball_speed(p["balls"], fps, p["meta"]["height"]),
-                                 loud, fps, team).assign(set=p["set"]))
+                                 loud, fps, team, p.get("player_times")).assign(set=p["set"]))
         sig[-1]["match_rally"] = sig[-1].rally + offset  # numbering runs on across the match's videos
         offset += int(p.get("rally_total") or p["rallies"].rally.max())
     return rank_rallies(pd.concat(sig, ignore_index=True)) if sig else pd.DataFrame()
@@ -149,6 +155,7 @@ def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_
 # ---------------------------------------------------------------- music reel
 
 MUSIC_SR = 22050
+MUSIC_VOLUME = 0.35  # under the match audio (volume 0.9), so hits and the crowd stay audible
 
 
 def music_dir() -> Path:
@@ -284,7 +291,7 @@ def make_reel(parts: list[dict], out: Path, seed: str, title: str, target_s: flo
                  for i, (_, _, d) in enumerate(plan))
     cmd += ["-filter_complex", cuts + "".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[v];" + ga
             + "".join(f"[a{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1,volume=0.9[g];"
-            f"[{n}:a]volume=0.7,afade=t=in:d=0.3,afade=t=out:st={total - 1.5:.2f}:d=1.5[m];"
+            f"[{n}:a]volume={MUSIC_VOLUME},afade=t=in:d=0.3,afade=t=out:st={total - 1.5:.2f}:d=1.5[m];"
             "[g][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]",
             "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-metadata", f"title={title} hype reel", "-movflags", "+faststart", str(out)]

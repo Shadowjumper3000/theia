@@ -400,7 +400,7 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
 
     from . import fixes
     from .sheet import get as get_sheet, sheet_winners
-    from .who import vote
+    from .who import player_touches, vote
 
     has_sheet = bool((get_sheet(mid) or {}).get("data"))
     parts = []
@@ -415,7 +415,7 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
         if has_sheet:
             win = sheet_winners(mid, k, live.to_dict("records"))
             if any(w is not None for w in win):  # the sheet covers this video
-                live = live[[w == team for w in win]]
+                live = live[[w == team for w in win]].assign(winner=team)  # the sheet decides who won
         if player:
             pf = sp.out("ball_players.csv")
             if not pf.exists():
@@ -423,10 +423,10 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
             P = pd.read_csv(pf)
             if player[0] not in vote(P):
                 continue
-            mine = P[P.number == player[0]].time_s.to_numpy()
-            live = live[[bool(((mine >= x.start_s - 0.5) & (mine <= x.end_s + 0.5)).any()) for x in live.itertuples()]]
+            mine = player_touches(P, pd.read_csv(t), player[0]).time_s.to_numpy()
+            live = live[[bool(((mine >= x.start_s - 0.3) & (mine <= x.end_s + 0.3)).any()) for x in live.itertuples()]]
         parts.append({"set": sid, "video": game.video_for(sid), "meta": json.loads((sp.work / "meta.json").read_text()),
-                      "rallies": live, "rally_total": total, "touches": pd.read_csv(t),
+                      "rallies": live, "rally_total": total, "touches": pd.read_csv(t), "player_times": mine if player else None,
                       "cands": pd.read_csv(sp.work / "candidates.csv"), "balls": pd.read_csv(sp.work / "balls_vballnet.csv")})
     m = game.load().get("matches", {}).get(mid, {})
     return parts, m.get("title", mid) + (f" ({m['date']})" if m.get("date") else "")
@@ -484,7 +484,7 @@ def cmd_reel(args):
         out = game.output / f"player_{args.player}_reel.mp4"
         info = make_reel(parts, out, args.seed or str(args.player), pl["name"], args.length, "A", args.song) if parts else None
         if info is None:
-            raise SystemExit(f"no reel for {pl['name']}: no won rallies with the shirt number read (needs `theia who`, a scoresheet roster and a hype song)")
+            raise SystemExit(f"no reel for {pl["name"]}: no moment in a rally their team won where the shirt number is read and the player is in contact with the ball (needs `theia who`, a scoresheet roster and a hype song)")
         print(f"[{pl['name']}] {info['length_s']}s reel -> {out}")
         return
     for mid, sets in match_groups(game, args.sets).items():

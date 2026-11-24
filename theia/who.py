@@ -81,3 +81,22 @@ def vote(reads: pd.DataFrame, min_reads: int = 2) -> dict[int, float]:
     """Numbers seen at least min_reads times across the match -> total confidence (drops one-off OCR noise)."""
     c = Counter(reads.number.dropna().astype(int))
     return {n: float(reads[reads.number == n].conf.sum()) for n, k in c.items() if k >= min_reads}
+
+
+HYPE_ACTIONS = {"attack", "block", "dig", "serve"}
+
+
+def player_touches(P: pd.DataFrame, T: pd.DataFrame, number: int, min_conf: float = 0.3, tol: float = 0.25) -> pd.DataFrame:
+    """(time_s, action) of touches that really are this shirt number's: the number was read confidently and the ball is
+    at the person's box at the touch (inside it, up to half a body above the head, or within `tol` body heights).
+    Looser matching in read_touches picks the nearest person, who may only be standing close to the ball."""
+    d = P[(P.number == number) & (P.conf >= min_conf) & P.action.isin(HYPE_ACTIONS)].merge(T[["frame", "image_xy"]], on="frame")
+    keep = []
+    for r in d.itertuples():
+        bx, by = ast.literal_eval(r.image_xy)
+        h = r.y2 - r.y1
+        dx = max(r.x1 - bx, bx - r.x2, 0)
+        dy = max(r.y1 - 0.5 * h - by, by - r.y2, 0)
+        if np.hypot(dx, dy) <= tol * h:
+            keep.append((r.time_s, r.action))
+    return pd.DataFrame(keep, columns=["time_s", "action"])

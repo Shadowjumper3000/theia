@@ -60,12 +60,19 @@ function status(s){return (s.analysed?'analysed':s.candidates?'candidates found'
 function rangeCells(s){return `<input id="a_${s.id}" size="4" value="${s.start&&s.fps?Math.round(s.start/s.fps):''}"> to <input id="b_${s.id}" size="4" value="${s.end&&s.fps&&s.end<1e9?Math.round(s.end/s.fps):''}">`}
 function renderUntagged(){const u=sets.filter(s=>!s.match_title&&(!q||s.label.toLowerCase().includes(q)));const el=$('#untagged');
  if(document.activeElement&&el.contains(document.activeElement))return;
- el.innerHTML=u.length?`<div class="panel warn"><h2>Untagged videos</h2><div class="in"><table><tr><th>Video</th><th>Put in match</th><th>Range (s)</th><th>Status</th><th></th></tr>${u.map(s=>`<tr>
+ el.innerHTML=u.length?`<div class="panel warn"><h2>Untagged videos</h2><div class="in"><table><tr><th>Video</th><th>Status</th><th></th></tr>${u.map(s=>`<tr>
   <td>${s.label}<div class="mut">${s.role}, ${s.size_mb??'?'} MB</div></td>
-  <td><input size="18" placeholder="e.g. DUWO08 vs WSV" onchange="put('/sets/${s.id}/match',{title:this.value}).then(()=>{loadMatches();refresh()}).catch(fail)"></td>
-  <td>${rangeCells(s)}</td><td>${status(s)}</td><td><button onclick="run('${s.id}')">Run analysis</button></td></tr>`).join('')}</table></div></div>`:''}
-async function run(id){const a=parseFloat($('#a_'+id).value),b=parseFloat($('#b_'+id).value);
+  <td>${status(s)}</td><td><button class="go" onclick="tagDlg('${s.id}')">Add to match</button> <button onclick="run('${s.id}')">Run analysis</button></td></tr>`).join('')}</table></div></div>`:''}
+async function run(id){const a=parseFloat($('#a_'+id)?.value),b=parseFloat($('#b_'+id)?.value);
  try{await api(`/sets/${id}/run`,{method:'POST',body:JSON.stringify({start_s:isNaN(a)?null:a,end_s:isNaN(b)?null:b,render:true})});drawer(true)}catch(e){fail(e)}}
+function tagDlg(sid){let d=$('#tgdlg');if(!d){d=document.createElement('div');d.id='tgdlg';d.className='panel';
+ d.style.cssText='position:fixed;left:50%;top:80px;transform:translateX(-50%);z-index:9;width:min(420px,calc(100% - 32px));box-shadow:0 6px 24px #000a';document.body.appendChild(d)}
+ d.hidden=false;const s=sets.find(x=>x.id==sid);
+ d.innerHTML=`<h2>Add ${esc(s.label)} to a match</h2><div class="in"><div class="row"><select id="tg_m" style="flex:1" onchange="$('#tg_n').classList.toggle('hidden',this.value!=='')">${matches.map(m=>`<option value="${esc(m.title)}">${esc(m.name)}</option>`).join('')}<option value="">New match...</option></select></div>
+  <div class="row"><input id="tg_n" class="${matches.length?'hidden':''}" placeholder="e.g. DUWO08 vs TSC Wellingsbuettel" style="flex:1"></div>
+  <div class="row"><button class="go" id="tg_go">Add</button><button onclick="$('#tgdlg').hidden=true">Cancel</button></div></div>`;
+ if(!matches.length)$('#tg_m').value='';
+ $('#tg_go').onclick=async()=>{const t=($('#tg_m').value||$('#tg_n').value).trim();if(!t)return;try{await put(`/sets/${sid}/match`,{title:t});$('#tgdlg').hidden=true;loadMatches();refresh()}catch(e){fail(e)}}}
 async function addLink(){try{await api('/link',{method:'POST',body:JSON.stringify({url:$('#url').value,role:$('#role').value})});$('#add').classList.add('hidden');drawer(true)}catch(e){fail(e)}}
 async function upload(){const fs=[...$('#file').files];if(!fs.length)return;const tag=$('#tag').value.trim(),role=$('#role').value;
  for(let i=0;i<fs.length;i++){await new Promise(done=>{const f=fs[i],x=new XMLHttpRequest();

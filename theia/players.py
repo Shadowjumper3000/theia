@@ -61,9 +61,10 @@ def stats_of(pid: int) -> dict:
 
 
 def clips_of(pid: int, limit: int = 12) -> list[dict]:
-    """The match highlight clips (already in hype order) whose rally the player touched the ball in."""
+    """The match highlight clips (already in hype order) in which the player is in contact with the ball at the
+    highlighted moment (attack, block, dig or serve), checked against the ball's position at the touch."""
     from . import web
-    from .who import vote
+    from .who import player_touches, vote
 
     out_dir, res = home() / "output" / web.GAME_ID, []
     for e in entries(pid):
@@ -71,18 +72,17 @@ def clips_of(pid: int, limit: int = 12) -> list[dict]:
             continue
         mid, num = e["match"], e["number"]
         parts = {sid: pd.read_csv(out_dir / f"{sid}_ball_players.csv") for sid in web.match_sets(mid)
-                 if (out_dir / f"{sid}_ball_players.csv").exists()}
+                 if (out_dir / f"{sid}_ball_players.csv").exists() and (out_dir / f"{sid}_ball_touches.csv").exists()}
         if not parts or num not in vote(pd.concat(parts.values())):
             continue
-        rallies = {r["n"]: r for r in web.match_rallies(mid)}
+        mine = {sid: player_touches(p, pd.read_csv(out_dir / f"{sid}_ball_touches.csv"), num) for sid, p in parts.items()}
         for c in web.read_csv(out_dir / f"{mid}_clips" / "clips.csv"):
-            r = rallies.get(int(c["match_rally"]))
-            p = parts.get(r["set"]) if r else None
-            if p is None:
+            m = mine.get(c["set"])
+            if m is None:
                 continue
-            mine = p[(p.number == num) & (p.time_s >= r["start_s"] - 0.5) & (p.time_s <= r["end_s"] + 0.5)]
-            if len(mine):
-                res.append({"match": mid, "file": c["file"], "rally": int(c["match_rally"]), "actions": sorted(set(mine.action))})
+            near = m[(m.time_s - float(c["peak_s"])).abs() <= 0.8]
+            if len(near):
+                res.append({"match": mid, "file": c["file"], "rally": int(c["match_rally"]), "actions": sorted(set(near.action))})
     return res[:limit]
 
 

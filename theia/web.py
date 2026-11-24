@@ -813,7 +813,14 @@ def api_highlights(mid: str):
         T = pd.read_csv(tp) if tp.exists() else pd.DataFrame(columns=["frame", "decoded", "decoded_team"])
         near = T[(T.decoded_team == "A") & ((T.frame / fps - pk).abs() < 1.2)]
         kind = "kill" if c.get("kill") else (near.iloc[(near.frame / fps - pk).abs().argmin()].decoded if len(near) else "attack")
-        who = sorted({n for f, n in nums.get(sid, {}).items() if pk - 1.5 <= f / fps <= pk + 1.0})
+        pf = out / f"{sid}_ball_players.csv"
+        who = []
+        if pf.exists() and tp.exists():  # only those in contact with the ball at the highlighted moment
+            from .who import player_touches
+
+            P = pd.read_csv(pf)
+            who = sorted(n for n in set(nums.get(sid, {}).values())
+                         if (player_touches(P, T, n).time_s - pk).abs().le(0.8).any())
         res.append({"file": c["file"], "rally": c["match_rally"], "type": kind, "numbers": who,
                     "players": [{"number": n, "name": names.get(n)} for n in who]})
     return res
