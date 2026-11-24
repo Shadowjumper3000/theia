@@ -917,7 +917,7 @@ async def api_label(sid: str, req: Request):
         old["group"] = old.frame
     old["group"] = old.group.fillna(old.frame)
     frames = [f]
-    if label != "point":  # unlabelled candidates whose clips overlap this one are the same touch
+    if label not in ("point", "no-touch"):  # clips that overlap a touch are the same touch; a non-touch may sit beside a real one
         c = pd.read_csv(g.set(sid).work / "candidates.csv").frame
         near = c[(c - f).abs() <= LABEL_SPREAD_S * fps]
         frames += [int(x) for x in near if x != f and x not in set(old.frame)]
