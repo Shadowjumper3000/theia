@@ -111,14 +111,10 @@ def score_parts(parts: list[dict], team: str = "A", audio_sr: int = 16000) -> pd
     return rank_rallies(pd.concat(sig, ignore_index=True)) if sig else pd.DataFrame()
 
 
-def clip_window(start_s: float, end_s: float, peak_s: float, max_s: float, pad_s: float = 2.0,
-                tail_s: float = 2.5) -> tuple[float, float]:
-    """The point: serve to a moment after the last touch. A rally longer than max_s keeps its
-    ending (the point is decided there), starting max_s before it."""
-    a, b = max(0.0, start_s - pad_s), end_s + tail_s
-    if b - a > max_s:
-        a = b - max_s
-    return a, b
+def clip_window(peak_s: float, max_s: float = 3.0) -> tuple[float, float]:
+    """Short-form cut around the hit: 60% of the length builds up to it, 40% shows the ball landing and the reaction."""
+    a = max(0.0, peak_s - 0.6 * max_s)
+    return a, a + max_s
 
 
 def cut(video: str, a: float, b: float, out: Path, title: str = "") -> None:
@@ -127,13 +123,13 @@ def cut(video: str, a: float, b: float, out: Path, title: str = "") -> None:
                     str(out)], check=True)
 
 
-def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_s: float = 20.0,
+def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_s: float = 3.0,
                team: str = "A") -> pd.DataFrame:
     """The match's best rallies as separate clips (all sets of the match ranked together)."""
     scored = score_parts(parts, team).drop_duplicates(["set", "rally"]).head(top)
     video = {p["set"]: p["video"] for p in parts}
     out_dir.mkdir(parents=True, exist_ok=True)
-    wins = [clip_window(r.start_s, r.end_s, r.peak_s, max_s) for r in scored.itertuples()]
+    wins = [clip_window(r.peak_s, max_s) for r in scored.itertuples()]
     scored["clip_start_s"], scored["clip_end_s"] = zip(*wins) if wins else ([], [])
     scored["file"] = [f"clip_{i:02d}_rally{r.match_rally}.mp4" for i, r in enumerate(scored.itertuples(), 1)]
     scored["title"] = [f"{title} - rally {r.match_rally}" for r in scored.itertuples()]

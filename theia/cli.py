@@ -576,7 +576,7 @@ def main(argv=None):
                       cmd_clips)
     cl.add_argument("--top", type=int, default=10, help="number of clips")
     cl.add_argument("--team", default="A", choices="AB", help="whose highlights (A = near the camera)")
-    cl.add_argument("--max-s", type=float, default=20.0, help="longest clip in seconds")
+    cl.add_argument("--max-s", type=float, default=3.0, help="clip length in seconds (short-form: keep it under 3)")
     stage_parser("who", "nearest player and shirt number at each near-team touch; needs `actions`", cmd_who)
     rl = stage_parser("reel", "30-60 s hype reel cut to a hype song, best moment on the bass drop; needs `actions`",
                       cmd_reel)

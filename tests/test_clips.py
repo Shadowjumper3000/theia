@@ -17,10 +17,10 @@ def test_loud_fast_rally_with_a_spike_ranks_first():
     assert abs(s.peak_s[0] - 660 / fps) < 1e-6  # the attack, not the fastest ball
 
 
-def test_long_rally_is_trimmed_around_its_peak():
-    a, b = clip_window(0, 60, 30, max_s=20)
-    assert b - a == 20 and b == 62.5  # keeps the ending
-    assert clip_window(10, 18, 14, max_s=20) == (8, 20.5)
+def test_clip_is_short_and_centred_on_the_hit():
+    a, b = clip_window(30)
+    assert abs(b - a - 3.0) < 1e-9 and abs(a - 28.2) < 1e-9
+    assert clip_window(1.0)[0] == 0.0
 
 
 def test_drop_and_beat_found_and_best_moment_lands_on_the_drop():

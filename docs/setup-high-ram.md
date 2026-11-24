@@ -37,7 +37,7 @@ repo alone is not enough; step 3 lists what to copy.
 - [ ] `theia web --host 0.0.0.0 --port 8000`; open Analytics: the by-number table appears.
 
 ## 5. Open problems (the real work)
-- [ ] Rally winner is wrong: the analysis has DUWO07 winning all 5 sets, actual 3:2 (games 2 and 3 went to
+- [ ] Rally winner is wrong: the analysis has DUWO08 winning all 5 sets, actual 3:2 (games 2 and 3 went to
       WSV). Counted points are far below real set scores (a set needs 25+). Likely missed far-side serves.
       Needs the real set scores or hand-checked rallies to tune `actions`/rally grammar in `theia/actions.py`.
 - [ ] Re-generate reel and clips after that (`theia reel`, `theia clips`); they use team A's points.
