@@ -151,4 +151,4 @@ class Game:
         return self.set(set_id)
 
     def sets(self) -> list[str]:
-        return list(self.load().get("sets", {}))
+        return [k for k, v in self.load().get("sets", {}).items() if not v.get("hidden")]  # hidden: footage that is not a set

@@ -95,7 +95,7 @@ def parse(path) -> dict:
                 a_first = not (xl if left == "A" else xr)  # the team without the X serves first
         ends = {t: sorted(v) for t, v in ends.items()}
         pts = order(ends["A"], ends["B"], a_first)
-        res["sets"].append({"score_A": final[k][0], "score_B": final[k][1], "points": pts})
+        res["sets"].append({"score_A": final[k][0], "score_B": final[k][1], "points": pts, "first": "A" if a_first else "B"})
     if not res["sets"]:
         raise ValueError("no set results found")
     return res

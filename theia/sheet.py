@@ -17,6 +17,7 @@ from .paths import home
 router = APIRouter()
 EXT = {".png", ".jpg", ".jpeg", ".webp", ".pdf"}
 MAX_BYTES = 25 * 2 ** 20
+TIME_S = 120.0  # seconds of clock error that cost as much as one wrong letter; points are quicker in some phases, so loose
 
 
 def get(mid: str) -> dict | None:
@@ -43,7 +44,7 @@ def clean(data: dict) -> tuple[dict, list[str]]:
         b = int(b) if b not in (None, "") else (pts.count("B") if pts else None)
         if pts and (a, b) != (pts.count("A"), pts.count("B")):
             warn.append(f"set {i}: the point sequence has {pts.count('A')}-{pts.count('B')}, the score says {a}-{b}")
-        out["sets"].append({"score_A": a, "score_B": b, "points": pts})
+        out["sets"].append({"score_A": a, "score_B": b, "points": pts, "first": "B" if s.get("first") == "B" else "A"})
     return out, warn
 
 
@@ -69,6 +70,43 @@ def align(sheet: str, seen: str) -> list[tuple[str, int | None, int | None]]:
     return out
 
 
+def serving(points: str, first: str = "A") -> str:
+    """Serving team of each point: the first server, then whoever won the previous point."""
+    return (first + points)[: len(points)]
+
+
+def align_timed(points: str, first: str, rallies: list[dict]) -> list[tuple[str, int | None, int | None]]:
+    """Like align, but on (server, winner) per rally and with the clock: the video is one continuous set, so
+    sheet point i happens at about the same share of the video as rally j. Without that, runs of equal
+    letters match by chance far from where they really are. Returns (status, point index, rally index)."""
+    n, m = len(points), len(rallies)
+    if not n or not m:
+        return [("missing", i, None) for i in range(n)] + [("extra", None, j) for j in range(m)]
+    srv = serving(points, first)
+    t0, t1 = rallies[0]["start_s"], rallies[-1]["start_s"]
+    when = lambda i: t0 + (i - 1) * (t1 - t0) / max(1, n - 2)  # first rally = 2nd point (the 1st may be before the clip), last = last
+    def gain(i, j):
+        r = rallies[j]
+        return (srv[i] == r["serving_team"]) + 1.5 * (points[i] == r["winner"]) + 0.5 - abs(when(i) - r["start_s"]) / TIME_S
+    best = [[0.0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            best[i][j] = max(best[i + 1][j], best[i][j + 1], best[i + 1][j + 1] + gain(i, j))
+    out, i, j = [], 0, 0
+    while i < n and j < m:
+        if best[i][j] == best[i + 1][j + 1] + gain(i, j) and gain(i, j) > 0:
+            ok = srv[i] == rallies[j]["serving_team"] and points[i] == rallies[j]["winner"]
+            out.append(("match" if ok else "mismatch", i, j))
+            i, j = i + 1, j + 1
+        elif best[i][j] == best[i + 1][j]:
+            out.append(("missing", i, None))
+            i += 1
+        else:
+            out.append(("extra", None, j))
+            j += 1
+    return out + [("missing", k, None) for k in range(i, n)] + [("extra", None, k) for k in range(j, m)]
+
+
 def compare(mid: str, rallies: list[dict]) -> dict:
     """Per video: sheet points vs counted rallies. {sets: [...summary], rallies: {match rally n: status}}"""
     sh = get(mid)
@@ -80,8 +118,7 @@ def compare(mid: str, rallies: list[dict]) -> dict:
             continue
         pts = sh["data"]["sets"][k]["points"]
         rs = [r for r in rallies if r["set"] == sid]
-        seen = "".join(r["winner"] or "x" for r in rs)
-        al = align(pts, seen)
+        al = align_timed(pts, sh["data"]["sets"][k].get("first", "A"), rs)
         for st, _, j in al:
             if j is not None:
                 status[rs[j]["n"]] = st
@@ -169,7 +206,12 @@ async def save(req: Request, mid: str):
     need(req, "admin", "coach")
     if not get(mid):
         raise HTTPException(400, "upload the scoresheet first")
-    return {"ok": True, "warnings": apply(mid, await req.json())}
+    raw = await req.json()
+    old = (get(mid) or {}).get("data") or {"sets": []}
+    for i, st in enumerate(raw.get("sets") or []):  # the form does not show the point order: keep the one read from the pdf
+        if "points" not in st and i < len(old["sets"]):
+            st["points"] = old["sets"][i]["points"]
+    return {"ok": True, "warnings": apply(mid, raw)}
 
 
 @router.post("/api/matches/{mid}/scoresheet/read")
