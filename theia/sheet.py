@@ -132,7 +132,7 @@ def file(req: Request, mid: str):
     p = home() / "data" / "scoresheets" / mid / (sh or {}).get("file", "-")
     if not re.fullmatch(r"[\w.-]+", mid) or not p.exists():
         raise HTTPException(404)
-    return FileResponse(p)
+    return FileResponse(p, content_disposition_type="inline")
 
 
 @router.post("/api/matches/{mid}/scoresheet/ocr")
@@ -149,19 +149,41 @@ def ocr(req: Request, mid: str):
     return {"lines": [t for _, t, c in reader.readtext(str(p)) if c > 0.2]}
 
 
-@router.put("/api/matches/{mid}/scoresheet/data")
-async def save(req: Request, mid: str):
-    """Confirmed sheet: rosters (names feed the player database), set scores (set the winners), point order."""
-    need(req, "admin", "coach")
+def apply(mid: str, raw: dict) -> list[str]:
+    """Store confirmed sheet data: rosters feed the player database, set scores set the winners."""
     from . import players, web
 
-    if not get(mid):
-        raise HTTPException(400, "upload the scoresheet first")
-    data, warn = clean(await req.json())
+    data, warn = clean(raw)
     with db.conn() as c:
         c.execute("update scoresheets set data=?,updated=? where match=?", (json.dumps(data), time.time(), mid))
     players.sync_roster(mid, data["roster"])
     for sid, s in zip(sets_of(mid), data["sets"]):
         if s["score_A"] is not None and s["score_B"] is not None and s["score_A"] != s["score_B"]:
             web.set_winner(sid, "A" if s["score_A"] > s["score_B"] else "B")
-    return {"ok": True, "warnings": warn}
+    return warn
+
+
+@router.put("/api/matches/{mid}/scoresheet/data")
+async def save(req: Request, mid: str):
+    """Confirmed sheet: rosters (names feed the player database), set scores (set the winners), point order."""
+    need(req, "admin", "coach")
+    if not get(mid):
+        raise HTTPException(400, "upload the scoresheet first")
+    return {"ok": True, "warnings": apply(mid, await req.json())}
+
+
+@router.post("/api/matches/{mid}/scoresheet/read")
+def read_digital(req: Request, mid: str):
+    """A SAMS Score PDF has real text: read rosters, set scores and the exact point order from it, no OCR."""
+    from .sams import parse
+
+    need(req, "admin", "coach")
+    sh = get(mid)
+    p = home() / "data" / "scoresheets" / mid / (sh or {}).get("file", "-")
+    if not p.exists() or p.suffix != ".pdf":
+        raise HTTPException(400, "upload the SAMS Score pdf first")
+    try:
+        d = parse(p)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return {"ok": True, "teams": d["teams"], "date": d["date"], "warnings": apply(mid, d)}

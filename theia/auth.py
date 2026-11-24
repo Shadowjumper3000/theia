@@ -112,11 +112,12 @@ async def middleware(req: Request, call_next):
         elif u["role"] == "player" and not (path == "/" or path.startswith(PLAYER_OK)):
             resp = JSONResponse({"detail": "not allowed"}, 403)
     resp = resp or await call_next(req)
-    resp.headers.update({
-        "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+    csp = {} if path.endswith("/scoresheet/file") else {  # the browser's pdf viewer needs more than 'self'
         "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; media-src 'self'; "
                                    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
-                                   "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+                                   "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'"}
+    resp.headers.update({**csp,
+        "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
         "Permissions-Policy": "camera=(), microphone=(), geolocation=()"})
     if path.startswith(("/s/", "/api/s/", "/l/")):
         resp.headers["X-Robots-Tag"] = "noindex, nofollow"
