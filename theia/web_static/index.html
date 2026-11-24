@@ -24,7 +24,7 @@ video{width:100%;max-width:640px;background:#000;display:block;margin:8px 0;bord
 .mut{color:var(--mut)}.bad{color:var(--bad)}.ok{color:var(--ok)}.hidden{display:none}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
 pre{background:#10141a;padding:8px;max-height:220px;overflow:auto;font-size:12px;white-space:pre-wrap;border-radius:4px}
 #stage{position:relative;max-width:760px}#stage video{max-width:none;margin:0}#ov{position:absolute;left:0;top:0;pointer-events:none}
-#keys button{margin:0 4px 4px 0}
+#keys td{padding:4px 8px 4px 0}#keys button{width:100%;padding:8px 10px;text-align:left}#keys b{display:inline-block;min-width:1.4em;color:var(--acc)}#keys button.pred{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
 #add{position:absolute;right:16px;top:44px;z-index:5;width:min(420px,calc(100% - 32px));box-shadow:0 6px 20px #0008}
 #drawer{position:fixed;left:0;right:0;bottom:0;z-index:4;background:linear-gradient(180deg,#1f2630,#181e26);border-top:1px solid var(--line);max-height:50vh;overflow:auto;padding:8px 16px}
 @media(max-width:600px){main{padding:12px 12px 90px}table{display:block;overflow-x:auto}}
@@ -56,9 +56,9 @@ pre{background:#10141a;padding:8px;max-height:220px;overflow:auto;font-size:12px
   <div id="lbelief" style="margin-top:8px"></div>
  </div></div>
  <div class="panel"><h2>Your label</h2><div class="in">
-  <div id="keys"></div>
+  <table id="keys" style="max-width:420px"></table>
   <div class="row"><button onclick="labUndo()">Undo</button><button onclick="labSkip()">Skip</button><button class="go" onclick="train()">Train and predict all videos</button></div>
-  <p class="mut" style="margin:6px 0 0">Near team: s serve, r reception, t set, a attack, b block, d dig, f free ball. Far team: 1 to 7 in the same order. n not a touch. Space replays, backspace undoes.
+  <p class="mut" style="margin:6px 0 0">Press the key shown on a button (the outlined one is the model's guess). Space replays, backspace undoes.
   Candidates are ordered by where the image model and the ball-path model disagree, then by how unsure the model is.</p>
  </div></div>
 </section>
@@ -157,12 +157,17 @@ function playersPanel(t,p){if(!p||!p.numbers)return '<div class="panel"><h2>By s
 
 const KEYMAP={s:['serve','A'],r:['reception','A'],t:['set','A'],a:['attack','A'],b:['block','A'],d:['dig','A'],f:['free-ball','A'],
  1:['serve','B'],2:['reception','B'],3:['set','B'],4:['attack','B'],5:['block','B'],6:['dig','B'],7:['free-ball','B'],n:['no-touch',null]};
-$('#keys').innerHTML=Object.entries(KEYMAP).map(([k,[l,t]])=>`<button onclick="lab('${k}')">${k}  ${l}${t?' '+t:''}</button>`).join('');
+const ACTS=[['serve','Serve','s',1],['reception','Reception','r',2],['set','Set','t',3],['attack','Attack','a',4],['block','Block','b',5],['dig','Dig','d',6],['free-ball','Free ball','f',7]];
+const keyOf=(a,t)=>a=='no-touch'?'n':(ACTS.find(x=>x[0]==a)||[])[t=='B'?3:2];
+$('#keys').innerHTML='<tr><th>Action</th><th>Near team</th><th>Far team</th></tr>'+ACTS.map(([a,n,k,f])=>`<tr><td>${n}</td><td><button data-k="${k}" onclick="lab('${k}')"><b>${k}</b> ${n}</button></td><td><button data-k="${f}" onclick="lab('${f}')"><b>${f}</b> ${n}</button></td></tr>`).join('')
+ +'<tr><td>Not a touch</td><td colspan="2"><button data-k="n" onclick="lab(\'n\')"><b>n</b> Not a touch</button></td></tr>';
 async function labNext(){try{cur=await api('/label/next?skip='+skipped.join(','))}catch(e){$('#lhead').textContent=e;cur=null;return}
  try{const e=await api('/model/eval');$('#leval').textContent=e.validation&&e.validation.labels?`Held out: validation ${e.validation.labels} labels, touch type ${Math.round(100*e.validation.touch_type_acc)}% right; test ${e.test.labels} labels, ${Math.round(100*(e.test.touch_type_acc||0))}% right.`:'No held-out accuracy yet.'}catch(e){}
  if(cur.done){$('#lhead').textContent=`All ${cur.total} candidates are labelled.`;$('#lv').removeAttribute('src');$('#lbelief').textContent='';ball=null;return}
  $('#lhead').innerHTML=`<b>${{train:'Training',validation:'Validation',test:'Test'}[cur.split]}</b> candidate in ${cur.label} at ${fmt(cur.time_s)}. <span class="mut">${cur.why}. ${cur.labelled} of ${cur.total} labelled.</span>`;
  const p=cur.pred;$('#lbelief').innerHTML=p?`Model: <b>${p.action}</b> ${p.team?'by '+p.team+' ('+Math.round(100*p.team_certainty)+'% sure of team)':''}, ${Math.round(100*p.certainty)}% sure. <span class="mut">Image model says ${p.image}, ball-path model says ${p.path}.</span>`:'<span class="mut">No model prediction for this candidate yet.</span>';
+
+ document.querySelectorAll('#keys button').forEach(b=>b.classList.toggle('pred',!!p&&b.dataset.k==keyOf(p.action,p.team)));
  ball=await api(`/sets/${cur.set}/ball?t=${cur.time_s}`).catch(()=>null);playLoop()}
 function playLoop(){const v=$('#lv'),t0=Math.max(0,cur.time_s-1.2),t1=cur.time_s+1.2,go=()=>{v.currentTime=t0;v.play()};
  if(!v.src.includes(`/sets/${cur.set}/`))v.src=`/api/sets/${cur.set}/video`;v.onloadedmetadata=go;
