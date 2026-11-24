@@ -1,0 +1,9 @@
+.venv
+.git
+*.egg-info
+input
+work
+output
+data
+models
+__pycache__

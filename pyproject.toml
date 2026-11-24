@@ -20,6 +20,7 @@ dependencies = [
     "onnxruntime",       # VballNet ball detector
     "fastapi",           # web UI
     "uvicorn",
+    "nltk",              # PARSeq needs it
     "imageio-ffmpeg",    # H.264 previews for the browser
 ]
 

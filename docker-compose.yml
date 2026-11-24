@@ -1,0 +1,9 @@
+# One container: web UI, API and the jobs it spawns. Everything stateful lives in ./data-home (mounted at /data).
+services:
+  theia:
+    build: .
+    restart: unless-stopped
+    ports: ["${THEIA_BIND:-127.0.0.1}:8000:8000"]   # set THEIA_BIND to the Tailscale IP to reach it from the tailnet
+    volumes:
+      - ./:/data            # input/, work/, output/, data/, models/ as on atlas
+    mem_limit: 6g
