@@ -23,3 +23,9 @@ pre{background:#10141a;padding:8px;max-height:220px;overflow:auto;font-size:12px
 #add{position:absolute;right:16px;top:44px;z-index:5;width:min(420px,calc(100% - 32px));box-shadow:0 6px 20px #0008}
 #drawer{position:fixed;left:0;right:0;bottom:0;z-index:4;background:linear-gradient(180deg,#1f2630,#181e26);border-top:1px solid var(--line);max-height:50vh;overflow:auto;padding:8px 16px}
 @media(max-width:600px){main{padding:12px 12px 90px}table{display:block;overflow-x:auto}}
+.stage{position:relative}.stage video{max-width:none;margin:0;width:100%}
+.cap{position:absolute;left:10px;top:10px;font-weight:600;background:rgba(18,22,29,.85);padding:3px 8px;border-radius:4px;pointer-events:none}
+.pad{margin-top:8px}.pad button{padding:4px 8px}.pad button.on{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc);background:#27465a}
+.pad table{width:100%}.pad td,.pad th{padding:2px 4px 2px 0;border:0}.pad h4{margin:8px 0 4px;font-size:13px;color:var(--mut)}
+@media(min-width:900px){.stage .pad{position:absolute;right:10px;top:10px;bottom:56px;width:260px;overflow:auto;background:rgba(18,22,29,.88);border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin:0}}
+.chip{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:2px 6px;margin:2px;cursor:pointer}.chip.h{border-color:var(--acc)}.chip.rm{text-decoration:line-through;opacity:.6}

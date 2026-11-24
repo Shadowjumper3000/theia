@@ -107,29 +107,47 @@ function loadRallies(id){const m=matches.find(x=>x.id==id),el=$('#rl_'+id),open=
  return api(`/matches/${id}/rallies`).then(rs=>{rallies[id]=rs;el.className='';el.innerHTML=rs.length?rs.map(r=>rallyHtml(m,r)).join(''):'<p class="mut">No analysed rallies yet.</p>';
   el.querySelectorAll('details.rally').forEach(d=>{if(open.has(d.dataset.n))d.open=true})})}
 async function fixRally(mid,n,patch){try{await put(`/matches/${mid}/rally/${n}/fix`,patch);await loadRallies(mid);loadMatchesQuiet()}catch(e){fail(e)}}
-async function relabel(sid,frame,v,mid){if(!v)return;const[l,t]=v.split('|');try{await postj(`/sets/${sid}/label`,{frame,label:l,team:t||null});alert('Label saved for training')}catch(e){fail(e)}}
 async function loadMatchesQuiet(){matches=await api('/matches');const open=new Set([...document.querySelectorAll('#matches details.match[open]')].map(d=>d.dataset.id));
  matches.forEach(m=>{const s=document.querySelector(`#matches details.match[data-id="${m.id}"]>summary`);if(s)s.innerHTML=matchSummary(m)})}
 async function post(p){try{await api(p,{method:'POST'});drawer(true)}catch(e){fail(e)}}
 function rallyHtml(m,r){const part=m.videos.find(v=>v.id==r.set).label.split(' - ').pop();
  const text=`rally ${r.n} ${part} ${T(m,r.winner)||''} ${m.teams.A} ${m.teams.B} ${r.review.length?'review '+r.review.join(' '):''}`.toLowerCase();
- const mid=m.id,sh=r.sheet_info,tn=k=>T(m,k),ACT=ACTS.flatMap(([a,n])=>['A','B'].map(t=>`<option value="${a}|${t}">${n}, ${tn(t)}</option>`)).join('')+'<option value="no-touch|">Not a touch</option>';
- return `<details class="rally" data-n="${r.n}" data-text="${text}" ontoggle="if(this.open)rallyVideo(this,'${m.id}',${r.n})"><summary${r.ignore?' style="text-decoration:line-through"':''}>Rally ${r.n}, ${part}, ${fmt(r.start_s)}, ${r.touches} touches,
-  ${r.winner?'point '+T(m,r.winner):'undecided'} <span class="mut">(${r.score_A} - ${r.score_B})</span>${r.review.length?` <span class="bad">review: ${r.review.join(', ')}</span>`:''}${r.sheet&&r.sheet!='match'?` <span class="bad">scoresheet: ${r.sheet}</span>`:r.sheet?' <span class="ok">on scoresheet</span>':''}</summary>
-  <div class="rv"></div>
-  <div class="panel" style="margin:8px 0"><h2>${r.review.length||r.sheet&&r.sheet!='match'||r.ignore||r.fixed?'Check this rally':'Fix this rally'}${r.fixed?' (fixed by hand)':''}${r.ignore?' (not a rally)':''}</h2><div class="in">
-   ${sh&&sh.point?`<p style="margin:0 0 6px">Scoresheet point ${sh.point} (${sh.score[0]}-${sh.score[1]}): ${tn(sh.serve)} served, ${tn(sh.win)} won.
-     ${sh.serve!=r.serving_team||sh.win!=r.winner?`<button class="go" onclick="fixRally('${mid}',${r.n},{serving_team:'${sh.serve}',winner:'${sh.win}'})">Use the sheet</button>`:'<span class="ok">agrees</span>'}</p>`:(r.sheet=='extra'?'<p class="bad" style="margin:0 0 6px">Not on the scoresheet: probably not a real rally.</p>':'')}
-   <div class="row">Served by <button onclick="fixRally('${mid}',${r.n},{serving_team:'A'})">${tn('A')}</button><button onclick="fixRally('${mid}',${r.n},{serving_team:'B'})">${tn('B')}</button>
-    Point to <button onclick="fixRally('${mid}',${r.n},{winner:'A'})">${tn('A')}</button><button onclick="fixRally('${mid}',${r.n},{winner:'B'})">${tn('B')}</button>
-    <button onclick="fixRally('${mid}',${r.n},{ignore:${!r.ignore}})">${r.ignore?'This is a rally':'Not a rally'}</button>${r.fixed?`<button onclick="fixRally('${mid}',${r.n},{clear:true})">Undo my fixes</button>`:''}</div>
-   <p class="mut" style="margin:4px 0 0">Fixes change the score, highlights and reels. Relabel a touch below to teach the model.</p></div></div><button onclick="watchSet('${m.id}','${r.set}',${Math.max(0,r.start_s-6)})">Watch in the full set</button> <button onclick="shareDlg({kind:'rally',match:'${m.id}',n:${r.n}},'rally ${r.n}')">Share rally</button><p class="mut" style="margin:0">${T(m,r.serving_team)} served, ended: ${r.end}</p>
-  <table><tr><th>Time</th><th>Team</th><th>Action</th><th>Relabel</th><th></th></tr>${r.touch_list.map(t=>`<tr><td>${fmt(t.time_s)}</td><td>${T(m,t.team)}</td><td>${t.action}</td><td><select onchange="relabel('${r.set}',${t.frame},this.value)"><option value="">...</option>${ACT}</select></td><td class="bad">${t.flag?'models disagree':''}</td></tr>`).join('')}</table></details>`}
+ return `<details class="rally" data-n="${r.n}" data-text="${text}" ontoggle="if(this.open)rallyEd(this,'${m.id}',${r.n});else if(edActive&&edActive.n==${r.n})edActive=null"><summary${r.ignore?' style="text-decoration:line-through"':''}>Rally ${r.n}, ${part}, ${fmt(r.start_s)}, ${r.touches} touches,
+  ${r.winner?'point '+T(m,r.winner):'undecided'} <span class="mut">(${r.score_A} - ${r.score_B})</span>${r.fixed?' <span class="mut">fixed</span>':''}${r.review.length?` <span class="bad">review: ${r.review.join(', ')}</span>`:''}${r.sheet&&r.sheet!='match'?` <span class="bad">scoresheet: ${r.sheet}</span>`:r.sheet?' <span class="ok">on scoresheet</span>':''}</summary>
+  <div class="ed"></div><div class="row"><button onclick="watchSet('${m.id}','${r.set}',${Math.max(0,r.start_s-6)})">Watch in the full set</button></div>
+  <p class="mut" style="margin:0">${T(m,r.serving_team)} served, ended: ${r.end}</p></details>`}
+let edActive=null;
+const rallyOf=(mid,n)=>(rallies[mid]||[]).find(x=>x.n==n);
+function edPad(m,r){const mid=m.id,sh=r.sheet_info,tn=k=>T(m,k),on=c=>c?' class="on"':'',fx=p=>`fixRally('${mid}',${r.n},${p})`;
+ return `${sh&&sh.point?`<p style="margin:0 0 6px">Sheet point ${sh.point} (${sh.score[0]}-${sh.score[1]}): ${tn(sh.serve)} served, ${tn(sh.win)} won.
+   ${sh.serve!=r.serving_team||sh.win!=r.winner?`<button class="go" onclick="${fx(`{serving_team:'${sh.serve}',winner:'${sh.win}'}`)}">Use the sheet</button>`:'<span class="ok">agrees</span>'}</p>`:(r.sheet=='extra'?'<p class="bad" style="margin:0 0 6px">Not on the scoresheet: probably not a real rally.</p>':'')}
+  <h4>Rally${r.fixed?' (fixed by hand)':''}</h4>
+  <div class="row" style="margin:2px 0">Served by <button${on(r.serving_team=='A')} onclick="${fx("{serving_team:'A'}")}">${tn('A')}</button><button${on(r.serving_team=='B')} onclick="${fx("{serving_team:'B'}")}">${tn('B')}</button></div>
+  <div class="row" style="margin:2px 0">Point to <button${on(r.winner=='A')} onclick="${fx("{winner:'A'}")}">${tn('A')}</button><button${on(r.winner=='B')} onclick="${fx("{winner:'B'}")}">${tn('B')}</button></div>
+  <div class="row" style="margin:2px 0"><button${on(r.ignore)} onclick="${fx(`{ignore:${!r.ignore}}`)}">Not a rally</button>${r.fixed?`<button onclick="${fx('{clear:true}')}">Undo my fixes</button>`:''}</div>
+  <h4>Label the touch at the playhead (pauses the video)</h4>
+  <table><tr><th></th><th>${tn('A')}</th><th>${tn('B')}</th></tr>${ACTS.map(([a,n,k,f])=>`<tr><td>${n}</td><td><button onclick="edLabel('${mid}',${r.n},'${a}','A')"><b>${k}</b></button></td><td><button onclick="edLabel('${mid}',${r.n},'${a}','B')"><b>${f}</b></button></td></tr>`).join('')}
+   <tr><td colspan="3"><button onclick="edLabel('${mid}',${r.n},'no-touch',null)"><b>n</b> Not a touch here</button></td></tr></table>`}
+function edChips(m,r){return r.touch_list.map(t=>`<span class="chip${t.human?' h':''}${t.removed?' rm':''}" onclick="edSeek('${m.id}',${r.n},${t.time_s})" title="${t.added?'added by hand':t.human?'relabelled by hand':'detected'}">${fmt(t.time_s)} ${T(m,t.team)||''} ${t.action}
+  <b onclick="event.stopPropagation();edDrop('${m.id}',${r.n},${t.frame},${t.human&&!t.added?'true':t.added?'true':'false'})" title="${t.human?'undo my label':'not a touch'}">${t.human?'↺':'✕'}</b></span>`).join('')||'<span class="mut">no touches detected</span>'}
+function rallyEd(d,mid,n){const b=d.querySelector('.ed');if(b.dataset.done){edActive={mid,n};return}b.dataset.done=1;edActive={mid,n};
+ const m=matches.find(x=>x.id==mid),r=rallyOf(mid,n),id=`${mid}_${n}`;
+ b.innerHTML=`<div class="stage" onclick="edActive={mid:'${mid}',n:${n}}"><video id="ev_${id}" controls playsinline muted autoplay src="/api/matches/${mid}/rally/${n}.mp4"></video><div class="cap hidden" id="ec_${id}"></div>
+  <div class="pad" id="ep_${id}">${edPad(m,r)}</div></div><div id="et_${id}" style="margin:6px 0">${edChips(m,r)}</div>`;
+ const v=$('#ev_'+id);v.ontimeupdate=()=>{const r=rallyOf(mid,n),t=r.clip_a+v.currentTime,x=r.touch_list.filter(q=>!q.removed).find(q=>Math.abs(q.time_s-t)<0.35),c=$('#ec_'+id);
+  c.classList.toggle('hidden',!x);if(x)c.textContent=`${x.action}, ${T(m,x.team)}${x.human?' (by hand)':''}`}}
+function edSeek(mid,n,t){const r=rallyOf(mid,n),v=$(`#ev_${mid}_${n}`);if(v){v.currentTime=Math.max(0,t-r.clip_a-0.4);v.play()}}
+async function edRefresh(mid,n){const rs=await api(`/matches/${mid}/rallies`);rallies[mid]=rs;const m=matches.find(x=>x.id==mid),r=rallyOf(mid,n),id=`${mid}_${n}`;
+ if($('#ep_'+id))$('#ep_'+id).innerHTML=edPad(m,r);if($('#et_'+id))$('#et_'+id).innerHTML=edChips(m,r)}
+async function edLabel(mid,n,label,team){const r=rallyOf(mid,n),v=$(`#ev_${mid}_${n}`);if(!v)return;v.pause();const t=r.clip_a+v.currentTime;
+ const near=r.touch_list.filter(x=>Math.abs(x.time_s-t)<0.6).sort((a,b)=>Math.abs(a.time_s-t)-Math.abs(b.time_s-t))[0]; // on an existing touch: relabel it
+ const frame=near?near.frame:Math.round(t*r.fps);
+ try{await postj(`/sets/${r.set}/label`,{frame,label,team});await edRefresh(mid,n);const c=$(`#ec_${mid}_${n}`);c.classList.remove('hidden');c.textContent=label=='no-touch'?'saved: not a touch':`saved: ${label}, ${T(matches.find(x=>x.id==mid),team)}`}catch(e){fail(e)}}
+async function edDrop(mid,n,frame,human){const r=rallyOf(mid,n);try{if(human)await api(`/sets/${r.set}/label/${frame}`,{method:'DELETE'});else await postj(`/sets/${r.set}/label`,{frame,label:'no-touch',team:null});await edRefresh(mid,n)}catch(e){fail(e)}}
 function watchSet(mid,sid,t){const m=matches.find(x=>x.id==mid),v=m.videos.find(x=>x.id==sid),b=$('#fp_'+mid);
  b.innerHTML=`<div class="row"><b>${v.label.split(' - ').pop()}, full video</b><button onclick="this.closest('[id^=fp_]').innerHTML=''">Close</button></div>
   <video controls autoplay playsinline src="/api/sets/${sid}/video" onloadedmetadata="this.currentTime=${t}" onerror="this.outerHTML='<p class=bad>The preview of this video is not ready yet (it is built in the background).</p>'"></video>`;
  b.scrollIntoView({block:'nearest'})}
-function rallyVideo(d,mid,n){const b=d.querySelector('.rv');if(b.dataset.done)return;b.dataset.done=1;b.innerHTML=`<video controls autoplay muted playsinline src="/api/matches/${mid}/rally/${n}.mp4"></video>`}
 function filterRallies(mid,t){document.querySelectorAll(`#rl_${mid}>details`).forEach(d=>d.style.display=d.dataset.text.includes(t)?'':'none')}
 
 async function sheetPanel(id){const b=$('#ss_'+id);let d;try{d=await api(`/matches/${id}/scoresheet`)}catch(e){return}
@@ -234,7 +252,8 @@ async function lab(k){if(!cur||cur.done||cur.preparing)return;const[l,t]=KEYMAP[
  await api(`/sets/${cur.set}/label`,{method:'POST',body:JSON.stringify({frame:cur.frame,label:l,team:t})});lastLab=cur;labNext()}
 function labSkip(){if(cur&&!cur.done&&!cur.preparing){skipped.push(cur.set+'/'+cur.frame);labNext()}}
 async function labUndo(){if(!lastLab)return;await api(`/sets/${lastLab.set}/label/${lastLab.frame}`,{method:'DELETE'});lastLab=null;labNext()}
-document.onkeydown=e=>{if(view!='lab'||['INPUT','SELECT'].includes(e.target.tagName))return;
+document.onkeydown=e=>{if(view=='lib'&&edActive&&!['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)&&KEYMAP[e.key]&&e.key!='o'){const[l,t]=KEYMAP[e.key];edLabel(edActive.mid,edActive.n,l,t);return}
+ if(view!='lab'||['INPUT','SELECT'].includes(e.target.tagName))return;
  if(e.key==' '){e.preventDefault();if(cur&&!cur.done&&!cur.preparing)playLoop()}else if(e.key=='Backspace'){labUndo()}else if(KEYMAP[e.key])lab(e.key)};
 async function train(){try{await api('/train',{method:'POST'});drawer(true)}catch(e){fail(e)}}
 

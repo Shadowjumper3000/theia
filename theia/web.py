@@ -532,6 +532,36 @@ def match_sets(mid: str) -> list[str]:
     return [x for x in g.sets() if g.set_config(x).get("match") == mid]
 
 
+def human_labels(sid: str) -> pd.DataFrame:
+    """One row per hand-labelled touch (the anchor of each label group)."""
+    f = game().root / f"{sid}_touch_labels.csv"
+    if not f.exists():
+        return pd.DataFrame(columns=["frame", "label", "team"])
+    h = pd.read_csv(f)
+    h["group"] = h["group"].fillna(h.frame) if "group" in h else h.frame
+    return h[h.frame == h.group][["frame", "label", "team"]]
+
+
+def touch_entries(t: pd.DataFrame, H: pd.DataFrame, a: int, b: int, fps: float) -> list[dict]:
+    """Touches of a rally: the model's, overridden by hand labels within 0.8 s, plus hand-labelled touches the model missed."""
+    H = H[(H.frame >= a) & (H.frame <= b) & (H.label != "ignore")]
+    used, out = set(), []
+    for x in t.itertuples():
+        near = H[(H.frame - x.frame).abs() <= 0.8 * fps]
+        e = {"frame": int(x.frame), "time_s": round(x.frame / fps, 2), "action": x.decoded, "team": x.decoded_team,
+             "flag": bool(x.disagree), "human": False, "removed": False, "added": False}
+        if len(near):
+            h = near.iloc[(near.frame - x.frame).abs().argmin()]
+            used.add(int(h.frame))
+            e.update(human=True, removed=h.label == "no-touch", **({} if h.label == "no-touch" else {"action": h.label, "team": h.team}))
+        out.append(e)
+    for h in H.itertuples():
+        if int(h.frame) not in used and h.label not in ("no-touch", "point"):
+            out.append({"frame": int(h.frame), "time_s": round(h.frame / fps, 2), "action": h.label, "team": h.team,
+                        "flag": False, "human": True, "removed": False, "added": True})
+    return sorted(out, key=lambda e: e["frame"])
+
+
 def match_rallies(mid: str) -> list[dict]:
     """All rallies of a match in order, numbered across its videos (same numbering as the clips),
     with the touches of each and the running match score."""
@@ -548,6 +578,7 @@ def match_rallies(mid: str) -> list[dict]:
         if "disagree" not in T:
             T["disagree"] = False
         fps = json.loads((g.set(sid).work / "meta.json").read_text())["fps"]
+        H = human_labels(sid)
         for i, r in enumerate(R.itertuples()):
             if r.winner in score and not r.ignore:
                 score[r.winner] += 1
@@ -558,9 +589,9 @@ def match_rallies(mid: str) -> list[dict]:
                          "sequence": r.sequence, "winner": r.winner if r.winner in score else None, "end": r.end,
                          "review": why[i], "next_start_s": nxt, "ignore": bool(r.ignore), "fixed": bool(r.fixed),
                          "score_A": score["A"], "score_B": score["B"],
-                         "touch_list": [{"frame": int(x.frame), "time_s": round(x.frame / fps, 2), "action": x.decoded, "team": x.decoded_team,
-                                         "flag": bool(x.disagree)}
-                                        for x in t.itertuples()]})
+                         "clip_a": max(0.0, float(r.start_s) - 4.0), "fps": fps,
+                         "touch_list": touch_entries(t, H, int((r.start_s - 1) * fps),
+                                                     int(min(r.end_s + 3, (nxt - 2) if nxt else 1e9) * fps), fps)})
         offset += int(R.rally.max())
     return rows
 
@@ -716,7 +747,8 @@ def api_analytics(mid: str):
         rec = "B" if srv == "A" else "A"
         st[srv]["rallies_serving"] += 1
         st[rec]["rallies_receiving"] += 1
-        for t in r["touch_list"]:
+        live = [t for t in r["touch_list"] if not t["removed"]]
+        for t in live:
             a = st[t["team"]]["actions"] if t["team"] in st else {}
             a[t["action"]] = a.get(t["action"], 0) + 1
         for k in "AB":
@@ -725,7 +757,7 @@ def api_analytics(mid: str):
         if w:
             st[w]["points"] += 1
             st[w]["points_serving" if w == srv else "points_receiving"] += 1
-            last = r["touch_list"][-1] if r["touch_list"] else None
+            last = live[-1] if live else None
             if last and last["team"] == w and last["action"] == "attack":
                 st[w]["kills"] += 1
             if last and last["team"] == w and last["action"] == "block":
