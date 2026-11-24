@@ -102,12 +102,15 @@ def score_parts(parts: list[dict], team: str = "A", audio_sr: int = 16000) -> pd
 
     sig, offset = [], 0
     for p in parts:
+        if p["rallies"].empty:  # nothing left after filtering (e.g. no won rallies); still advances the numbering
+            offset += int(p.get("rally_total") or 0)
+            continue
         fps = p["meta"]["fps"]
         loud = loudness_db(extract_audio(p["video"], 0.0, None, audio_sr), audio_sr)
         sig.append(rally_signals(p["rallies"], p["touches"], p["cands"], ball_speed(p["balls"], fps, p["meta"]["height"]),
                                  loud, fps, team).assign(set=p["set"]))
         sig[-1]["match_rally"] = sig[-1].rally + offset  # numbering runs on across the match's videos
-        offset += int(p["rallies"].rally.max())
+        offset += int(p.get("rally_total") or p["rallies"].rally.max())
     return rank_rallies(pd.concat(sig, ignore_index=True)) if sig else pd.DataFrame()
 
 

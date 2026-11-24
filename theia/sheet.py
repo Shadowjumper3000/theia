@@ -28,7 +28,8 @@ def get(mid: str) -> dict | None:
 
 def clean(data: dict) -> tuple[dict, list[str]]:
     """Validate the form input; returns the normalised data and warnings (e.g. points that do not add up)."""
-    out, warn = {"roster": {"A": [], "B": []}, "sets": []}, []
+    out, warn = {"roster": {"A": [], "B": []}, "sets": [],
+                 "libero": {t: [int(n) for n in (data.get("libero") or {}).get(t, [])] for t in "AB"}}, []
     for t in "AB":
         seen = set()
         for e in (data.get("roster") or {}).get(t, []):
@@ -44,7 +45,8 @@ def clean(data: dict) -> tuple[dict, list[str]]:
         b = int(b) if b not in (None, "") else (pts.count("B") if pts else None)
         if pts and (a, b) != (pts.count("A"), pts.count("B")):
             warn.append(f"set {i}: the point sequence has {pts.count('A')}-{pts.count('B')}, the score says {a}-{b}")
-        out["sets"].append({"score_A": a, "score_B": b, "points": pts, "first": "B" if s.get("first") == "B" else "A"})
+        out["sets"].append({"score_A": a, "score_B": b, "points": pts, "first": "B" if s.get("first") == "B" else "A",
+                           "lineup": {t: [int(n) for n in (s.get("lineup") or {}).get(t, [])] for t in "AB"}})
     return out, warn
 
 
@@ -117,11 +119,18 @@ def compare(mid: str, rallies: list[dict]) -> dict:
         if k >= len(sh["data"]["sets"]) or not sh["data"]["sets"][k]["points"]:
             continue
         pts = sh["data"]["sets"][k]["points"]
-        rs = [r for r in rallies if r["set"] == sid]
-        al = align_timed(pts, sh["data"]["sets"][k].get("first", "A"), rs)
-        for st, _, j in al:
+        rs = [r for r in rallies if r["set"] == sid and not r.get("ignore")]
+        first = sh["data"]["sets"][k].get("first", "A")
+        al = align_timed(pts, first, rs)
+        srv, run = serving(pts, first), {"A": 0, "B": 0}
+        score = []
+        for ch in pts:
+            run[ch] += 1
+            score.append((run["A"], run["B"]))
+        for st, i, j in al:
             if j is not None:
-                status[rs[j]["n"]] = st
+                status[rs[j]["n"]] = {"status": st} if i is None else {
+                    "status": st, "point": i + 1, "serve": srv[i], "win": pts[i], "score": score[i]}
         cnt = lambda s: sum(1 for x in al if x[0] == s)
         res.append({"set": sid, "sheet_points": len(pts), "rallies": len(rs), "match": cnt("match"),
                     "mismatch": cnt("mismatch"), "missing": cnt("missing"), "extra": cnt("extra"),
@@ -208,9 +217,10 @@ async def save(req: Request, mid: str):
         raise HTTPException(400, "upload the scoresheet first")
     raw = await req.json()
     old = (get(mid) or {}).get("data") or {"sets": []}
-    for i, st in enumerate(raw.get("sets") or []):  # the form does not show the point order: keep the one read from the pdf
+    raw.setdefault("libero", old.get("libero"))
+    for i, st in enumerate(raw.get("sets") or []):  # the form does not show these: keep what was read from the pdf
         if "points" not in st and i < len(old["sets"]):
-            st["points"] = old["sets"][i]["points"]
+            st.update({k: old["sets"][i].get(k) for k in ("points", "first", "lineup") if old["sets"][i].get(k) is not None})
     return {"ok": True, "warnings": apply(mid, raw)}
 
 
@@ -229,3 +239,17 @@ def read_digital(req: Request, mid: str):
     except ValueError as e:
         raise HTTPException(422, str(e))
     return {"ok": True, "teams": d["teams"], "date": d["date"], "warnings": apply(mid, d)}
+
+
+def sheet_winners(mid: str, k: int, rallies: list[dict]) -> list[str | None]:
+    """For the rallies of the k-th video of a match: the winner the scoresheet gives the aligned point
+    (None where a rally matches no point, or there is no sheet for that video)."""
+    sh = get(mid)
+    if not sh or not sh["data"] or k >= len(sh["data"]["sets"]) or not sh["data"]["sets"][k]["points"]:
+        return [None] * len(rallies)
+    s = sh["data"]["sets"][k]
+    out = [None] * len(rallies)
+    for st, i, j in align_timed(s["points"], s.get("first", "A"), rallies):
+        if i is not None and j is not None:
+            out[j] = s["points"][i]
+    return out

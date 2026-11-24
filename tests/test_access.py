@@ -81,3 +81,19 @@ def test_scoresheet_alignment_and_validation():
     assert d["roster"]["A"][0]["number"] == 7 and w and "2-1" in w[0]
     with pytest.raises(Exception):
         clean({"roster": {"A": [{"number": 7}, {"number": 7}]}})
+
+
+def test_rally_fixes_change_winner_and_score(tmp_path, monkeypatch):
+    import pandas as pd
+
+    monkeypatch.setenv("THEIA_HOME", str(tmp_path))
+    from theia import fixes
+
+    R = pd.DataFrame({"rally": [1, 2, 3], "start_s": [10.2, 40.0, 70.4], "serving_team": list("ABA"), "winner": list("AAB")})
+    fixes.save("s", 40.0, {"winner": "B"})
+    fixes.save("s", 70.4, {"ignore": True})
+    out = fixes.apply("s", R)
+    assert list(out.winner) == ["A", "B", "B"] and list(out.ignore) == [False, False, True]
+    assert (out.score_A.iloc[-1], out.score_B.iloc[-1]) == (1, 1)  # the ignored rally scores nothing
+    fixes.save("s", 40.0, None)
+    assert list(fixes.apply("s", R).winner) == ["A", "A", "B"]

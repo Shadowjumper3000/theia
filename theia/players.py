@@ -86,12 +86,44 @@ def clips_of(pid: int, limit: int = 12) -> list[dict]:
     return res[:limit]
 
 
+POS = {"I": "back right", "II": "front right", "III": "front middle", "IV": "front left", "V": "back left", "VI": "back middle"}
+
+
+def team_and_position(pid: int) -> dict:
+    """Team name (most common over the player's matches) and the position the player most often starts in,
+    from the scoresheet's starting line-ups (serve-order I-VI), 'Libero', or 'Substitute' if never in the starting six.
+    Rotation during a set is not tracked: this is the start position only."""
+    from collections import Counter
+
+    from . import web
+    from .sheet import get
+
+    teams, pos = Counter(), Counter()
+    for e in entries(pid):
+        sets = web.match_sets(e["match"])
+        names = web.team_names(sets[0]) if sets else {"A": "Team A", "B": "Team B"}
+        teams[names[e["team"]]] += 1
+        d = (get(e["match"]) or {}).get("data") or {}
+        if e["number"] in (d.get("libero") or {}).get(e["team"], []):
+            pos["Libero"] += 1
+        for st in d.get("sets", []):
+            lu = (st.get("lineup") or {}).get(e["team"], [])
+            if e["number"] in lu:
+                pos[["I", "II", "III", "IV", "V", "VI"][lu.index(e["number"])]] += 1
+    top = pos.most_common(1)
+    code = top[0][0] if top else "Substitute"
+    return {"team": teams.most_common(1)[0][0] if teams else "No team", "position": code,
+            "position_label": f"{POS[code]} ({code})" if code in POS else code, "position_sets": top[0][1] if top else 0}
+
+
 @router.get("/api/players")
 def players(req: Request):
     need(req, "admin", "coach")
     with db.conn() as c:
-        return [{**dict(r), "numbers": [dict(x) for x in c.execute("select match,number from roster where player_id=? and team='A'", (r["id"],))]}
-                for r in c.execute("select * from players order by name")]
+        rows = [dict(r) for r in c.execute("select * from players order by name")]
+        for r in rows:
+            r["numbers"] = [dict(x) for x in c.execute("select match,number from roster where player_id=? and team='A'", (r["id"],))]
+    return [{**r, **team_and_position(r["id"]), "reel": (home() / "output" / "web" / f"player_{r['id']}_reel.mp4").exists()} for r in rows]
 
 
 @router.post("/api/players")
@@ -112,7 +144,17 @@ def one(req: Request, pid: int):
         p = c.execute("select * from players where id=?", (pid,)).fetchone()
     if not p:
         raise HTTPException(404)
-    return {"player": dict(p), **stats_of(pid), "clips": clips_of(pid)}
+    return {"player": dict(p), **team_and_position(pid), **stats_of(pid), "clips": clips_of(pid),
+            "reel": (home() / "output" / "web" / f"player_{pid}_reel.mp4").exists()}
+
+
+@router.get("/api/players/{pid}/reel")
+def reel_file(req: Request, pid: int):
+    need(req, "admin", "coach")
+    p = home() / "output" / "web" / f"player_{pid}_reel.mp4"
+    if not p.exists():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="video/mp4")
 
 
 def my_player(req: Request) -> int:

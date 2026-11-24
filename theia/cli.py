@@ -390,18 +390,44 @@ def match_groups(game, ids: list[str]) -> dict[str, list[str]]:
     return groups
 
 
-def _match_parts(game, mid: str, sets: list[str]) -> tuple[list[dict], str]:
-    """Analysed sets of a match as inputs for clips.make_*, and the match title."""
+def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple[int, int] | None = None
+                 ) -> tuple[list[dict], str]:
+    """Analysed sets of a match as inputs for clips.make_*, and the match title. Rallies carry the manual fixes;
+    ignored ones are dropped. With a scoresheet only rallies the sheet says `team` won are kept (an opponent's point
+    is never a highlight; unmatched rallies are dropped as unverifiable). `player` = (shirt number, match's player id
+    lookup done by caller): only rallies that shirt number touched."""
     import pandas as pd
 
+    from . import fixes
+    from .sheet import get as get_sheet, sheet_winners
+    from .who import vote
+
+    has_sheet = bool((get_sheet(mid) or {}).get("data"))
     parts = []
-    for sid in sets:
+    for k, sid in enumerate(sets):
         sp = game.set(sid)
         r, t = sp.out("ball_rallies.csv"), sp.out("ball_touches.csv")
-        if r.exists() and t.exists():
-            parts.append({"set": sid, "video": game.video_for(sid), "meta": json.loads((sp.work / "meta.json").read_text()),
-                          "rallies": pd.read_csv(r), "touches": pd.read_csv(t), "cands": pd.read_csv(sp.work / "candidates.csv"),
-                          "balls": pd.read_csv(sp.work / "balls_vballnet.csv")})
+        if not (r.exists() and t.exists()):
+            continue
+        R = fixes.apply(sid, pd.read_csv(r))
+        total = int(R.rally.max())
+        live = R[~R.ignore].reset_index(drop=True)
+        if has_sheet:
+            win = sheet_winners(mid, k, live.to_dict("records"))
+            if any(w is not None for w in win):  # the sheet covers this video
+                live = live[[w == team for w in win]]
+        if player:
+            pf = sp.out("ball_players.csv")
+            if not pf.exists():
+                continue
+            P = pd.read_csv(pf)
+            if player[0] not in vote(P):
+                continue
+            mine = P[P.number == player[0]].time_s.to_numpy()
+            live = live[[bool(((mine >= x.start_s - 0.5) & (mine <= x.end_s + 0.5)).any()) for x in live.itertuples()]]
+        parts.append({"set": sid, "video": game.video_for(sid), "meta": json.loads((sp.work / "meta.json").read_text()),
+                      "rallies": live, "rally_total": total, "touches": pd.read_csv(t),
+                      "cands": pd.read_csv(sp.work / "candidates.csv"), "balls": pd.read_csv(sp.work / "balls_vballnet.csv")})
     m = game.load().get("matches", {}).get(mid, {})
     return parts, m.get("title", mid) + (f" ({m['date']})" if m.get("date") else "")
 
@@ -412,7 +438,7 @@ def cmd_clips(args):
 
     game = Game.open(args.game)
     for mid, sets in match_groups(game, args.sets).items():
-        parts, title = _match_parts(game, mid, sets)
+        parts, title = _match_parts(game, mid, sets, args.team)
         if not parts:
             print(f"[{mid}] none of {sets} analysed: run `theia actions {game.id}` first")
             continue
@@ -439,12 +465,30 @@ def cmd_who(args):
 
 
 def cmd_reel(args):
-    """30-60 s hype reel per match, set to a hype-labelled song, best moment on the bass drop."""
+    """30-60 s hype reel per match (or of one player across matches), set to a hype-labelled song, best moment on the bass drop."""
     from .clips import make_reel
 
     game = Game.open(args.game)
+    if args.player:
+        from . import db
+
+        with db.conn() as c:
+            pl = c.execute("select name from players where id=?", (args.player,)).fetchone()
+            ent = c.execute("select match,number from roster where player_id=? and team='A'", (args.player,)).fetchall()
+        if not pl or not ent:
+            raise SystemExit("player unknown or not on any scoresheet roster")
+        parts = []
+        for e in ent:
+            sets = match_groups(game, [e["match"]]).get(e["match"], [])
+            parts += _match_parts(game, e["match"], sets, "A", (e["number"], args.player))[0]
+        out = game.output / f"player_{args.player}_reel.mp4"
+        info = make_reel(parts, out, args.seed or str(args.player), pl["name"], args.length, "A", args.song) if parts else None
+        if info is None:
+            raise SystemExit(f"no reel for {pl['name']}: no won rallies with the shirt number read (needs `theia who`, a scoresheet roster and a hype song)")
+        print(f"[{pl['name']}] {info['length_s']}s reel -> {out}")
+        return
     for mid, sets in match_groups(game, args.sets).items():
-        parts, title = _match_parts(game, mid, sets)
+        parts, title = _match_parts(game, mid, sets, args.team)
         out = game.output / f"{mid}_reel.mp4"
         info = make_reel(parts, out, args.seed or mid, title, args.length, args.team, args.song) if parts else None
         if info is None:
@@ -589,6 +633,7 @@ def main(argv=None):
     rl = stage_parser("reel", "30-60 s hype reel cut to a hype song, best moment on the bass drop; needs `actions`",
                       cmd_reel)
     rl.add_argument("--song", default="", help="part of a hype song's file name")
+    rl.add_argument("--player", type=int, help="reel of this player id (database) across their matches")
     rl.add_argument("--seed", help="pick another song / take (default: the match id)")
     rl.add_argument("--team", default="A", choices="AB", help="whose highlights (A = near the camera)")
     rl.add_argument("--length", type=float, default=45.0, help="target seconds, 30-60")

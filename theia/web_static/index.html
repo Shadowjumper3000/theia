@@ -46,7 +46,7 @@
 </main>
 <div id="drawer" class="hidden"><table id="jobt"></table><pre id="joblog" class="hidden"></pre></div>
 <script src="/static/common.js"></script><script>
-let sets=[],view='lib',cur=null,logJob=null,matches=[],q='',prevRun=0,skipped=[],lastLab=null,ball=null;
+let rallies={},sets=[],view='lib',cur=null,logJob=null,matches=[],q='',prevRun=0,skipped=[],lastLab=null,ball=null;
 document.querySelectorAll('nav a[data-v]').forEach(a=>a.onclick=()=>show(a.dataset.v));
 function show(v){view=v;$('main').classList.toggle('wide',v=='lab');document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('hidden',s.id!=v));
  document.querySelectorAll('nav a[data-v]').forEach(a=>a.classList.toggle('on',a.dataset.v==v));
@@ -78,10 +78,11 @@ async function loadMatches(){matches=await api('/matches');renderMatches();const
 function renderMatches(){const list=matches.filter(m=>!q||(m.name+' '+m.teams.A+' '+m.teams.B+' '+m.videos.map(v=>v.label).join(' ')).toLowerCase().includes(q));
  const open=new Set([...document.querySelectorAll('#matches details.match[open]')].map(d=>d.dataset.id));
  $('#matches').innerHTML=list.length?`<div class="panel"><h2>Matches</h2>${list.map(m=>`<details class="match" data-id="${m.id}" ${open.has(m.id)?'open':''} ontoggle="if(this.open)openMatch('${m.id}')">
-  <summary><b>${m.name}</b>, ${m.games_decided?`${m.teams.A} ${m.games_A} : ${m.games_B} ${m.teams.B}`:'result not entered'}
-   <span class="mut">(rallies counted ${m.score_A} - ${m.score_B})</span>${m.to_review||m.rallies_to_review?` <span class="bad">${[m.to_review?m.to_review+' sets':'',m.rallies_to_review?m.rallies_to_review+' rallies':''].filter(Boolean).join(', ')} to review</span>`:''}</summary>
+  <summary>${matchSummary(m)}</summary>
   <div id="mb_${m.id}"></div></details>`).join('')}</div>`:'<p class="mut">No matches yet. Add videos with a match name, or tag the untagged ones.</p>';
  list.forEach(m=>{if(open.has(m.id))openMatch(m.id)})}
+function matchSummary(m){return `<b>${m.name}</b>, ${m.games_decided?`${m.teams.A} ${m.games_A} : ${m.games_B} ${m.teams.B}`:'result not entered'}
+   <span class="mut">(rallies counted ${m.score_A} - ${m.score_B})</span>${m.to_review||m.rallies_to_review?` <span class="bad">${[m.to_review?m.to_review+' sets':'',m.rallies_to_review?m.rallies_to_review+' rallies':''].filter(Boolean).join(', ')} to review</span>`:''}`}
 function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b.dataset.done)return;b.dataset.done=1;
  const opt=(v,k)=>`<option value="${k}"${v.actual==k?' selected':''}>${m.teams[k]}</option>`,st=v=>sets.find(s=>s.id==v.id)||{};
  b.innerHTML=`<table><tr><th>Set</th><th>Counted</th><th>Won by</th><th>Check</th><th>Range (s)</th><th></th></tr>${m.videos.map(v=>`<tr><td>${v.label.split(' - ').pop()}</td>
@@ -97,14 +98,29 @@ function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b
   ${m.clips.length?`<details><summary>Highlights (${m.clips.length})</summary>${m.clips.map(c=>`<div class="mut">Rally ${c.match_rally} <button onclick="shareDlg({kind:'clip',match:'${m.id}',name:'${c.file}'},'this clip')">Share</button></div><video controls preload="none" src="/api/matches/${m.id}/clips/${c.file}"></video>`).join('')}</details>`:''}
   <div class="row"><b>Rallies</b><input placeholder="Filter" oninput="filterRallies('${m.id}',this.value.toLowerCase())"></div>
   <div id="rl_${m.id}" class="mut">loading</div>`;
- sheetPanel(id);api(`/matches/${id}/rallies`).then(rs=>{$('#rl_'+id).className='';$('#rl_'+id).innerHTML=rs.length?rs.map(r=>rallyHtml(m,r)).join(''):'<p class="mut">No analysed rallies yet.</p>'})}
+ sheetPanel(id);loadRallies(id)}
+function loadRallies(id){const m=matches.find(x=>x.id==id),el=$('#rl_'+id),open=new Set([...el.querySelectorAll('details.rally[open]')].map(d=>d.dataset.n));
+ return api(`/matches/${id}/rallies`).then(rs=>{rallies[id]=rs;el.className='';el.innerHTML=rs.length?rs.map(r=>rallyHtml(m,r)).join(''):'<p class="mut">No analysed rallies yet.</p>';
+  el.querySelectorAll('details.rally').forEach(d=>{if(open.has(d.dataset.n))d.open=true})})}
+async function fixRally(mid,n,patch){try{await put(`/matches/${mid}/rally/${n}/fix`,patch);await loadRallies(mid);loadMatchesQuiet()}catch(e){fail(e)}}
+async function relabel(sid,frame,v,mid){if(!v)return;const[l,t]=v.split('|');try{await postj(`/sets/${sid}/label`,{frame,label:l,team:t||null});alert('Label saved for training')}catch(e){fail(e)}}
+async function loadMatchesQuiet(){matches=await api('/matches');const open=new Set([...document.querySelectorAll('#matches details.match[open]')].map(d=>d.dataset.id));
+ matches.forEach(m=>{const s=document.querySelector(`#matches details.match[data-id="${m.id}"]>summary`);if(s)s.innerHTML=matchSummary(m)})}
 async function post(p){try{await api(p,{method:'POST'});drawer(true)}catch(e){fail(e)}}
 function rallyHtml(m,r){const part=m.videos.find(v=>v.id==r.set).label.split(' - ').pop();
  const text=`rally ${r.n} ${part} ${T(m,r.winner)||''} ${m.teams.A} ${m.teams.B} ${r.review.length?'review '+r.review.join(' '):''}`.toLowerCase();
- return `<details class="rally" data-text="${text}" ontoggle="if(this.open)rallyVideo(this,'${m.id}',${r.n})"><summary>Rally ${r.n}, ${part}, ${fmt(r.start_s)}, ${r.touches} touches,
+ const mid=m.id,sh=r.sheet_info,tn=k=>T(m,k),ACT=ACTS.flatMap(([a,n])=>['A','B'].map(t=>`<option value="${a}|${t}">${n}, ${tn(t)}</option>`)).join('')+'<option value="no-touch|">Not a touch</option>';
+ return `<details class="rally" data-n="${r.n}" data-text="${text}" ontoggle="if(this.open)rallyVideo(this,'${m.id}',${r.n})"><summary${r.ignore?' style="text-decoration:line-through"':''}>Rally ${r.n}, ${part}, ${fmt(r.start_s)}, ${r.touches} touches,
   ${r.winner?'point '+T(m,r.winner):'undecided'} <span class="mut">(${r.score_A} - ${r.score_B})</span>${r.review.length?` <span class="bad">review: ${r.review.join(', ')}</span>`:''}${r.sheet&&r.sheet!='match'?` <span class="bad">scoresheet: ${r.sheet}</span>`:r.sheet?' <span class="ok">on scoresheet</span>':''}</summary>
-  <div class="rv"></div><button onclick="watchSet('${m.id}','${r.set}',${Math.max(0,r.start_s-6)})">Watch in the full set</button> <button onclick="shareDlg({kind:'rally',match:'${m.id}',n:${r.n}},'rally ${r.n}')">Share rally</button><p class="mut" style="margin:0">${T(m,r.serving_team)} served, ended: ${r.end}</p>
-  <table><tr><th>Time</th><th>Team</th><th>Action</th><th></th></tr>${r.touch_list.map(t=>`<tr><td>${fmt(t.time_s)}</td><td>${T(m,t.team)}</td><td>${t.action}</td><td class="bad">${t.flag?'models disagree':''}</td></tr>`).join('')}</table></details>`}
+  <div class="rv"></div>
+  <div class="panel" style="margin:8px 0"><h2>${r.review.length||r.sheet&&r.sheet!='match'||r.ignore||r.fixed?'Check this rally':'Fix this rally'}${r.fixed?' (fixed by hand)':''}${r.ignore?' (not a rally)':''}</h2><div class="in">
+   ${sh?`<p style="margin:0 0 6px">Scoresheet point ${sh.point} (${sh.score[0]}-${sh.score[1]}): ${tn(sh.serve)} served, ${tn(sh.win)} won.
+     ${sh.serve!=r.serving_team||sh.win!=r.winner?`<button class="go" onclick="fixRally('${mid}',${r.n},{serving_team:'${sh.serve}',winner:'${sh.win}'})">Use the sheet</button>`:'<span class="ok">agrees</span>'}</p>`:(r.sheet=='extra'?'<p class="bad" style="margin:0 0 6px">Not on the scoresheet: probably not a real rally.</p>':'')}
+   <div class="row">Served by <button onclick="fixRally('${mid}',${r.n},{serving_team:'A'})">${tn('A')}</button><button onclick="fixRally('${mid}',${r.n},{serving_team:'B'})">${tn('B')}</button>
+    Point to <button onclick="fixRally('${mid}',${r.n},{winner:'A'})">${tn('A')}</button><button onclick="fixRally('${mid}',${r.n},{winner:'B'})">${tn('B')}</button>
+    <button onclick="fixRally('${mid}',${r.n},{ignore:${!r.ignore}})">${r.ignore?'This is a rally':'Not a rally'}</button>${r.fixed?`<button onclick="fixRally('${mid}',${r.n},{clear:true})">Undo my fixes</button>`:''}</div>
+   <p class="mut" style="margin:4px 0 0">Fixes change the score, highlights and reels. Relabel a touch below to teach the model.</p></div></div><button onclick="watchSet('${m.id}','${r.set}',${Math.max(0,r.start_s-6)})">Watch in the full set</button> <button onclick="shareDlg({kind:'rally',match:'${m.id}',n:${r.n}},'rally ${r.n}')">Share rally</button><p class="mut" style="margin:0">${T(m,r.serving_team)} served, ended: ${r.end}</p>
+  <table><tr><th>Time</th><th>Team</th><th>Action</th><th>Relabel</th><th></th></tr>${r.touch_list.map(t=>`<tr><td>${fmt(t.time_s)}</td><td>${T(m,t.team)}</td><td>${t.action}</td><td><select onchange="relabel('${r.set}',${t.frame},this.value)"><option value="">...</option>${ACT}</select></td><td class="bad">${t.flag?'models disagree':''}</td></tr>`).join('')}</table></details>`}
 function watchSet(mid,sid,t){const m=matches.find(x=>x.id==mid),v=m.videos.find(x=>x.id==sid),b=$('#fp_'+mid);
  b.innerHTML=`<div class="row"><b>${v.label.split(' - ').pop()}, full video</b><button onclick="this.closest('[id^=fp_]').innerHTML=''">Close</button></div>
   <video controls autoplay playsinline src="/api/sets/${sid}/video" onloadedmetadata="this.currentTime=${t}" onerror="this.outerHTML='<p class=bad>The preview of this video is not ready yet (it is built in the background).</p>'"></video>`;
@@ -129,12 +145,26 @@ function parseRoster(t){return t.split('\n').map(l=>l.trim()).filter(Boolean).ma
 async function sheetSave(id,n){try{const sets=[];for(let i=0;i<n;i++)sets.push({score_A:$(`#sa_${id}_${i}`).value,score_B:$(`#sb_${id}_${i}`).value});
  const r=await put(`/matches/${id}/scoresheet/data`,{roster:{A:parseRoster($('#ra_'+id).value),B:parseRoster($('#rb_'+id).value)},sets:sets.filter(s=>s.score_A||s.score_B||s.points)});
  $('#sm_'+id).textContent=r.warnings.length?r.warnings.join('; '):'saved';loadMatches()}catch(e){fail(e)}}
-async function loadPlayers(){const ps=await api('/players');$('#plabody').innerHTML=`<div class="panel"><h2>Players</h2><div class="in">${ps.length?`<table><tr><th>Name</th><th>Numbers by match</th><th></th></tr>${ps.map(p=>`<tr><td>${esc(p.name)}</td><td class="mut">${p.numbers.map(n=>'#'+n.number).join(', ')}</td><td><button onclick="playerPage(${p.id})">Results</button></td></tr>`).join('')}</table>`:'<span class="mut">No players yet. Enter a scoresheet roster on a match.</span>'}
- <div class="row"><input id="pn" placeholder="Add a player"><button onclick="postj('/players',{name:$('#pn').value}).then(loadPlayers).catch(fail)">Add</button></div></div></div><div id="pp"></div>`}
-async function playerPage(id){const r=await api('/players/'+id),t=r.total;$('#pp').innerHTML=`<div class="panel"><h2>${esc(r.player.name)}</h2><div class="in">${t.touches} touches, ${t.serves} serves, ${t.aces} aces, ${t.attacks} attacks, ${t.kills} kills, ${t.receptions} receptions, ${t.errors} errors.
- <div class="row"><button class="go" onclick="shareDlg({kind:'player',player_id:${id}},'${esc(r.player.name)}')">Share results and clips</button></div>
+let plist=[];
+const POSORD=['IV','III','II','V','VI','I','Libero','Substitute'];
+async function loadPlayers(){plist=await api('/players');renderPlayers();
+ if(!$('#pp').innerHTML)$('#pp').innerHTML=''}
+function renderPlayers(){const q=($('#pq')?.value||'').toLowerCase(),open=new Set([...document.querySelectorAll('#pteams details[open]')].map(d=>d.dataset.t));
+ const vis=plist.filter(p=>!q||p.name.toLowerCase().includes(q)||p.numbers.some(n=>('#'+n.number)==q||String(n.number)==q)),teams={};
+ vis.forEach(p=>(teams[p.team]=teams[p.team]||[]).push(p));
+ $('#plabody').innerHTML=`<div class="panel"><h2>Players</h2><div class="in"><div class="row"><input id="pq" placeholder="Search name or number" value="${esc($('#pq')?.value||'')}" oninput="renderPlayers();$('#pq').focus();$('#pq').setSelectionRange(99,99)" style="flex:1;max-width:320px">
+  <input id="pn" placeholder="Add a player"><button onclick="postj('/players',{name:$('#pn').value}).then(loadPlayers).catch(fail)">Add</button></div>
+  <div id="pteams">${Object.keys(teams).length?Object.entries(teams).map(([t,ps])=>`<details data-t="${esc(t)}" ${open.has(t)||q?'open':''}><summary><b>${esc(t)}</b> <span class="mut">${ps.length} players</span></summary>
+   ${POSORD.filter(c=>ps.some(p=>p.position==c)).map(c=>`<div class="mut" style="margin:8px 0 2px">${c=='Libero'||c=='Substitute'?c:({I:'back right',II:'front right',III:'front middle',IV:'front left',V:'back left',VI:'back middle'})[c]+' ('+c+')'}</div>
+    <table>${ps.filter(p=>p.position==c).map(p=>`<tr><td style="width:3em">${p.numbers.length?'#'+p.numbers[p.numbers.length-1].number:''}</td><td>${esc(p.name)}</td><td class="mut">${p.position_sets?'started there '+p.position_sets+' set'+(p.position_sets>1?'s':''):''}</td>
+     <td style="text-align:right"><button onclick="playerPage(${p.id})">Open</button></td></tr>`).join('')}</table>`).join('')}</details>`).join(''):'<p class="mut">No players found. Players come from a scoresheet roster (Matches, Scoresheet, Read the PDF).</p>'}</div></div></div><div id="pp">${$('#pp')?.innerHTML||''}</div>`}
+async function playerPage(id){const r=await api('/players/'+id),t=r.total;$('#pp').innerHTML=`<div class="panel"><h2>${esc(r.player.name)} <span class="mut">${esc(r.team)}, ${esc(r.position_label)}</span></h2><div class="in">${t.touches} touches, ${t.serves} serves, ${t.aces} aces, ${t.attacks} attacks, ${t.kills} kills, ${t.receptions} receptions, ${t.errors} errors.
+ <div class="row"><button class="go" onclick="playerReel(${id})">${r.reel?'New highlight reel':'Make highlight reel'}</button><button onclick="shareDlg({kind:'player',player_id:${id}},'${esc(r.player.name)}')">Share results and clips</button></div>
+ <p class="mut" style="margin:0">The reel uses only rallies ${esc(r.team)} won (checked against the scoresheet) that this player touched.</p>
+ ${r.reel?`<video controls preload="none" src="/api/players/${id}/reel?${Date.now()}"></video>`:''}
  <table><tr><th>Match</th><th>#</th><th>Touches</th><th>Kills</th><th>Aces</th></tr>${r.matches.map(x=>`<tr><td>${esc(x.title)}</td><td>${x.number}</td><td>${x.stats?x.stats.touches:'-'}</td><td>${x.stats?x.stats.kills:'-'}</td><td>${x.stats?x.stats.aces:'-'}</td></tr>`).join('')}</table>
- ${r.clips.map(c=>`<div class="mut">Rally ${c.rally}, ${esc(c.actions.join(', '))}</div><video controls preload="none" src="/api/matches/${encodeURIComponent(c.match)}/clips/${encodeURIComponent(c.file)}"></video>`).join('')}</div></div>`}
+ ${r.clips.map(c=>`<div class="mut">Rally ${c.rally}, ${esc(c.actions.join(', '))}</div><video controls preload="none" src="/api/matches/${encodeURIComponent(c.match)}/clips/${encodeURIComponent(c.file)}"></video>`).join('')}</div></div>`;$('#pp').scrollIntoView({block:'nearest'})}
+async function playerReel(id){try{await api(`/players/${id}/reel`,{method:'POST'});drawer(true)}catch(e){fail(e)}}
 async function loadShares(){const [ss,us,ps]=await Promise.all([api('/shares'),api('/users'),api('/players')]);const now=Date.now()/1000;
  $('#shlist').innerHTML=ss.length?`<table><tr><th>What</th><th>Created</th><th>Expires</th><th>Views</th><th></th></tr>${ss.map(s=>{const t=JSON.parse(s.target),live=!s.revoked_at&&s.expires_at>now;return`<tr><td>${s.kind} ${esc(t.match||'')} ${t.n??''}${esc(t.name||'')}${s.locked?' (passcode)':''}</td><td>${new Date(s.created*1000).toLocaleString()}</td><td class="${live?'':'bad'}">${s.revoked_at?'withdrawn':new Date(s.expires_at*1000).toLocaleString()}</td><td>${s.views}${s.max_views?' of '+s.max_views:''}</td><td>${live?`<button onclick="api('/shares/${s.id}',{method:'DELETE'}).then(loadShares)">Withdraw</button>`:''}</td></tr>`}).join('')}</table>`:'No shares yet.';
  $('#ulist').innerHTML=`<table><tr><th>Name</th><th>Role</th><th>Player</th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.name)}</td><td>${u.role}</td><td>${esc(u.player||'')}</td><td><button onclick="relink(${u.id})">New login link</button> <button onclick="if(confirm('Remove ${esc(u.name)}?'))api('/users/${u.id}',{method:'DELETE'}).then(loadShares)">Remove</button></td></tr>`).join('')}</table>`;

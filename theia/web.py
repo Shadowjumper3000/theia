@@ -23,7 +23,7 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
-from . import auth, share, sheet, players
+from . import auth, fixes, share, sheet, players
 from .paths import Game, home
 from .players import roster_of
 
@@ -513,6 +513,17 @@ def api_reel(sid: str):
     return j
 
 
+@app.post("/api/players/{pid}/reel")
+def api_player_reel(pid: int):
+    """Highlight reel of one player: only rallies their team won (checked against the scoresheet) that they touched."""
+    if any(j["state"] == "running" and j["kind"] == "reel" and j.get("player") == pid for j in JOBS.values()):
+        raise HTTPException(409, "already making a reel for this player")
+    j = new_job("reel", f"player reel {pid}", None, player=pid)
+    threading.Thread(target=lambda: finish(j, sh(j, cli("reel", GAME_ID, "--player", str(pid), "--seed", str(time.time())), "player reel")),
+                     daemon=True).start()
+    return j
+
+
 from .actions import legal_score, rally_reasons, set_end_index, set_target  # noqa: E402
 
 
@@ -531,23 +542,23 @@ def match_rallies(mid: str) -> list[dict]:
         rp, tp = out / f"{sid}_ball_rallies.csv", out / f"{sid}_ball_touches.csv"
         if not rp.exists():
             continue
-        R = pd.read_csv(rp)
+        R = fixes.apply(sid, pd.read_csv(rp))
         why = rally_reasons(R, pos)
         T = pd.read_csv(tp) if tp.exists() else pd.DataFrame(columns=["frame", "decoded", "decoded_team"])
         if "disagree" not in T:
             T["disagree"] = False
         fps = json.loads((g.set(sid).work / "meta.json").read_text())["fps"]
         for i, r in enumerate(R.itertuples()):
-            if r.winner in score:
+            if r.winner in score and not r.ignore:
                 score[r.winner] += 1
             nxt = float(R.start_s.iloc[i + 1]) if i + 1 < len(R) else None
             t = T[(T.frame >= int(r.start_s * fps) - 1) & (T.frame <= int(r.end_s * fps) + 1)]
             rows.append({"n": int(r.rally) + offset, "set": sid, "rally": int(r.rally), "start_s": float(r.start_s),
                          "end_s": float(r.end_s), "serving_team": r.serving_team, "touches": int(r.touches),
                          "sequence": r.sequence, "winner": r.winner if r.winner in score else None, "end": r.end,
-                         "review": why[i], "next_start_s": nxt,
+                         "review": why[i], "next_start_s": nxt, "ignore": bool(r.ignore), "fixed": bool(r.fixed),
                          "score_A": score["A"], "score_B": score["B"],
-                         "touch_list": [{"time_s": round(x.frame / fps, 2), "action": x.decoded, "team": x.decoded_team,
+                         "touch_list": [{"frame": int(x.frame), "time_s": round(x.frame / fps, 2), "action": x.decoded, "team": x.decoded_team,
                                          "flag": bool(x.disagree)}
                                         for x in t.itertuples()]})
         offset += int(R.rally.max())
@@ -602,7 +613,20 @@ def api_match_rallies(mid: str):
 
     rows = match_rallies(mid)
     st = compare(mid, rows)["rallies"]  # scoresheet check per rally (empty without a confirmed sheet)
-    return [{**r, "sheet": st.get(r["n"])} for r in rows]
+    return [{**r, "sheet": (st.get(r["n"]) or {}).get("status"), "sheet_info": st.get(r["n"])} for r in rows]
+
+
+@app.put("/api/matches/{mid}/rally/{n}/fix")
+async def api_rally_fix(mid: str, n: int, req: Request):
+    """Correct a rally: {winner: A|B|null, serving_team: A|B, ignore: bool}, or {clear: true}."""
+    b = await req.json()
+    r = next((x for x in match_rallies(mid) if x["n"] == n), None)
+    if r is None:
+        raise HTTPException(404)
+    if b.get("winner") not in (None, "A", "B") or b.get("serving_team") not in (None, "A", "B"):
+        raise HTTPException(400, "winner and serving_team must be A or B")
+    fixes.save(r["set"], r["start_s"], None if b.get("clear") else {k: b[k] for k in b if k in ("winner", "serving_team", "ignore")})
+    return {"ok": True}
 
 
 @app.get("/api/matches/{mid}/rally/{n}.mp4")
@@ -676,7 +700,7 @@ def match_players(mid: str) -> dict:
 def api_analytics(mid: str):
     """Team analytics for a match from its rallies (A = near the camera), plus the near team's
     per-number touches when `theia who` has run."""
-    rows = match_rallies(mid)
+    rows = [r for r in match_rallies(mid) if not r["ignore"]]
     teams = team_names(match_sets(mid)[0]) if match_sets(mid) else {"A": "A", "B": "B"}
     st = {k: {"points": 0, "points_serving": 0, "rallies_serving": 0, "points_receiving": 0, "rallies_receiving": 0,
               "kills": 0, "block_points": 0, "quick_serve_points": 0, "serve_errors": 0, "errors": {},
