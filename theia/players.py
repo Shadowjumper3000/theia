@@ -1,64 +1,137 @@
-"""Turn raw person tracks into on-court players: court position, team, roster slot, number."""
+"""Players across matches: name <-> shirt number per match (from the scoresheet roster), career stats from the
+per-number analysis, a player's hypest clips, and the signed-in player's own view (/api/me/...)."""
 from __future__ import annotations
 
-import numpy as np
+import re
+
 import pandas as pd
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
 
-from .court import Court
-from .identity import Appearance, resolve_identities
-from .settings import Settings
+from . import db
+from .auth import need
+from .paths import home
 
-
-def build_players(dets: pd.DataFrame, ocr: pd.DataFrame, court: Court, fps: float, s: Settings,
-                  app: Appearance | None = None, roster: dict[str, str] | None = None,
-                  slot_numbers: dict[str, int] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Returns (per-frame player rows, per-tracklet decisions).
-
-    Rows: frame, track_id, box, cx/cy (court metres of the feet), team, slot, number, player_id.
-    Without appearance data (older detection runs) fragments are only joined across
-    short, physically plausible gaps."""
-    cols = ["cx", "cy", "team", "slot", "number", "player_id"]
-    if dets.empty:
-        return dets.assign(**{c: [] for c in cols}), pd.DataFrame()
-    foot = np.stack([(dets.x1 + dets.x2) / 2, dets.y2], axis=1)
-    cxy = court.to_court(foot)
-    df = dets.assign(cx=cxy[:, 0], cy=cxy[:, 1])
-    df = flag_hidden_feet(df, court, s)
-    return resolve_identities(df, app, ocr, fps, s, roster, slot_numbers)
+router = APIRouter()
 
 
-def _bottom_hidden(df: pd.DataFrame) -> np.ndarray:
-    """Box bottom lies inside a nearer person's box (whose own bottom is lower in the image)."""
-    out = np.zeros(len(df), dtype=bool)
-    pos = pd.Series(np.arange(len(df)), index=df.index)
-    for _, g in df.groupby("frame"):
-        if len(g) < 2:
+def sync_roster(mid: str, roster: dict) -> None:
+    """Names on the sheet become players (same name = same player); the number is only valid for this match."""
+    with db.conn() as c:
+        c.execute("delete from roster where match=?", (mid,))
+        for t in "AB":
+            for e in roster.get(t, []):
+                pid = None
+                if e["name"]:
+                    c.execute("insert or ignore into players(name) values(?)", (e["name"],))
+                    pid = c.execute("select id from players where name=?", (e["name"],)).fetchone()["id"]
+                c.execute("insert into roster values(?,?,?,?,?)", (mid, t, e["number"], pid, e["name"]))
+
+
+def roster_of(mid: str, team: str = "A") -> dict[int, str]:
+    with db.conn() as c:
+        return {r["number"]: r["name"] for r in c.execute("select number,name from roster where match=? and team=?", (mid, team))}
+
+
+def entries(pid: int) -> list[dict]:
+    with db.conn() as c:
+        return [dict(r) for r in c.execute("select match,team,number from roster where player_id=?", (pid,))]
+
+
+def stats_of(pid: int) -> dict:
+    """Per match and in total: the analysis row of the player's shirt number (near team only, see who.py)."""
+    from . import web
+
+    per, tot = [], {"touches": 0, "aces": 0, "kills": 0, "serves": 0, "attacks": 0, "receptions": 0, "errors": 0}
+    titles = web.game().load().get("matches", {})
+    for e in entries(pid):
+        d = web.match_players(e["match"]).get("numbers", {}).get(e["number"]) if e["team"] == "A" else None
+        row = {"match": e["match"], "title": web.match_name(e["match"]) or titles.get(e["match"], {}).get("title"),
+               "number": e["number"], "stats": d}
+        per.append(row)
+        if d:
+            tot["touches"] += d["touches"]
+            tot["aces"] += d["aces"]
+            tot["kills"] += d["kills"]
+            tot["serves"] += d["actions"].get("serve", 0)
+            tot["attacks"] += d["actions"].get("attack", 0)
+            tot["receptions"] += d["actions"].get("reception", 0)
+            tot["errors"] += sum(d["errors"].values())
+    return {"matches": per, "total": tot}
+
+
+def clips_of(pid: int, limit: int = 12) -> list[dict]:
+    """The match highlight clips (already in hype order) whose rally the player touched the ball in."""
+    from . import web
+    from .who import vote
+
+    out_dir, res = home() / "output" / web.GAME_ID, []
+    for e in entries(pid):
+        if e["team"] != "A":
             continue
-        x1, y1, x2, y2 = (g[c].to_numpy() for c in ("x1", "y1", "x2", "y2"))
-        w = x2 - x1
-        ov = np.clip(np.minimum(x2[:, None], x2[None, :]) - np.maximum(x1[:, None], x1[None, :]), 0, None)
-        hid = ((ov > 0.3 * w[:, None]) & (y2[None, :] > y2[:, None] + 5)
-               & (y1[None, :] < y2[:, None]) & (y2[:, None] < y2[None, :]))
-        out[pos[g.index].to_numpy()] = hid.any(axis=1)
-    return out
+        mid, num = e["match"], e["number"]
+        parts = {sid: pd.read_csv(out_dir / f"{sid}_ball_players.csv") for sid in web.match_sets(mid)
+                 if (out_dir / f"{sid}_ball_players.csv").exists()}
+        if not parts or num not in vote(pd.concat(parts.values())):
+            continue
+        rallies = {r["n"]: r for r in web.match_rallies(mid)}
+        for c in web.read_csv(out_dir / f"{mid}_clips" / "clips.csv"):
+            r = rallies.get(int(c["match_rally"]))
+            p = parts.get(r["set"]) if r else None
+            if p is None:
+                continue
+            mine = p[(p.number == num) & (p.time_s >= r["start_s"] - 0.5) & (p.time_s <= r["end_s"] + 0.5)]
+            if len(mine):
+                res.append({"match": mid, "file": c["file"], "rally": int(c["match_rally"]), "actions": sorted(set(mine.action))})
+    return res[:limit]
 
 
-def flag_hidden_feet(df: pd.DataFrame, court: Court, s: Settings) -> pd.DataFrame:
-    """Players behind others have their legs hidden; the box ends above the feet and the
-    'foot' projects metres too far away. Such boxes (clearly shorter than a standing person
-    at that spot, bottom covered by a nearer player) are flagged so their positions are not
-    trusted: the smoother bridges them from the surrounding measurements.
+@router.get("/api/players")
+def players(req: Request):
+    need(req, "admin", "coach")
+    with db.conn() as c:
+        return [{**dict(r), "numbers": [dict(x) for x in c.execute("select match,number from roster where player_id=? and team='A'", (r["id"],))]}
+                for r in c.execute("select * from players order by name")]
 
-    (Placing them from the head instead does not work from a low camera: at head height the
-    line of sight is almost horizontal, so a pixel of error moves the result by metres.)"""
-    try:
-        from .ball3d import camera_from_court
-        cam = camera_from_court(court)
-    except Exception:
-        return df.assign(hidden_feet=False)
-    ground = np.column_stack([df.cx, df.cy, np.zeros(len(df))])
-    head = ground.copy()
-    head[:, 2] = s.person_height_m
-    expected_h = cam.project(ground)[:, 1] - cam.project(head)[:, 1]
-    ratio = (df.y2 - df.y1).to_numpy() / np.maximum(expected_h, 1.0)
-    return df.assign(hidden_feet=(ratio < s.hidden_feet_ratio) & _bottom_hidden(df))
+
+@router.post("/api/players")
+async def add(req: Request):
+    need(req, "admin", "coach")
+    name = str((await req.json()).get("name", "")).strip()[:60]
+    if not name:
+        raise HTTPException(400, "name required")
+    with db.conn() as c:
+        c.execute("insert or ignore into players(name) values(?)", (name,))
+        return dict(c.execute("select * from players where name=?", (name,)).fetchone())
+
+
+@router.get("/api/players/{pid}")
+def one(req: Request, pid: int):
+    need(req, "admin", "coach")
+    with db.conn() as c:
+        p = c.execute("select * from players where id=?", (pid,)).fetchone()
+    if not p:
+        raise HTTPException(404)
+    return {"player": dict(p), **stats_of(pid), "clips": clips_of(pid)}
+
+
+def my_player(req: Request) -> int:
+    pid = need(req)["player_id"]
+    if not pid:
+        raise HTTPException(404, "your account is not linked to a player yet")
+    return pid
+
+
+@router.get("/api/me/results")
+def my_results(req: Request):
+    pid = my_player(req)
+    with db.conn() as c:
+        name = c.execute("select name from players where id=?", (pid,)).fetchone()["name"]
+    return {"name": name, **stats_of(pid), "clips": clips_of(pid)}
+
+
+@router.get("/api/me/clip/{mid}/{name}")
+def my_clip(req: Request, mid: str, name: str):
+    if not any(c["match"] == mid and c["file"] == name for c in clips_of(my_player(req), 100)):
+        raise HTTPException(404)
+    return FileResponse(home() / "output" / "web" / f"{mid}_clips" / name, media_type="video/mp4")

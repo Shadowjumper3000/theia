@@ -2,35 +2,9 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Theia</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&display=swap">
-<style>
-:root{--bg:#12161d;--fg:#e6eaf0;--mut:#a3afbf;--line:#2e3846;--acc:#62a8c9;--bad:#f08a7c;--ok:#8cc7a1;
- --panel:linear-gradient(180deg,#212934,#1b222b);--warn:linear-gradient(180deg,#2c2822,#231f1a);--head:linear-gradient(90deg,#2a3441,#222b36)}
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;font:15px/1.5 "IBM Plex Sans",sans-serif;background:linear-gradient(180deg,#12161d,#181e27);color:var(--fg)}
-main{max-width:1000px;margin:0 auto;padding:16px 16px 90px}
-nav{display:flex;gap:6px;align-items:center;padding:8px 16px;background:var(--head);border-bottom:1px solid var(--line)}
-nav a{color:var(--mut);padding:6px 12px;border-radius:4px;cursor:pointer}nav a.on{color:var(--fg);background:#161c24;font-weight:600}
-nav .sp{flex:1}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;margin:0 0 16px;overflow:hidden}
-.panel.warn{background:var(--warn)}
-.panel>h2{margin:0;padding:8px 14px;font-size:14px;background:var(--head);border-bottom:1px solid var(--line)}
-.panel>.in{padding:12px 14px}
-input,select,button{font:inherit;padding:5px 9px;border:1px solid var(--line);border-radius:4px;background:#161c24;color:var(--fg)}
-button{cursor:pointer;background:linear-gradient(180deg,#2c3745,#252e3a)}button.go{background:linear-gradient(180deg,#3f7f9f,#33687f);border-color:#3f7f9f}
-table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:5px 10px 5px 0;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:600}
-summary{cursor:pointer;padding:8px 14px}details.match{border-bottom:1px solid var(--line)}details.match:last-child{border:0}
-details.match>div{padding:0 14px 12px}details.rally{margin-left:8px}details.rally>summary{padding:5px 0}
-video{width:100%;max-width:640px;background:#000;display:block;margin:8px 0;border-radius:4px}
-.mut{color:var(--mut)}.bad{color:var(--bad)}.ok{color:var(--ok)}.hidden{display:none}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
-pre{background:#10141a;padding:8px;max-height:220px;overflow:auto;font-size:12px;white-space:pre-wrap;border-radius:4px}
-#stage{position:relative}#pad{margin-top:8px}@media(min-width:900px){main.wide{max-width:1700px}#pad{position:absolute;right:10px;top:10px;bottom:60px;width:230px;overflow:auto;background:rgba(18,22,29,.82);border:1px solid var(--line);border-radius:6px;padding:6px 8px}#pad table{width:100%}#pad td,#pad th{padding:2px 4px 2px 0;border:0}#pad button{padding:5px 8px}}#stage video{max-width:none;margin:0}#ov{position:absolute;left:0;top:0;pointer-events:none}
-#keys td{padding:3px 6px 3px 0}#keys button{width:100%;padding:8px 10px;text-align:left}#keys b{display:inline-block;min-width:1.4em;color:var(--acc)}#keys button.pred{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
-#add{position:absolute;right:16px;top:44px;z-index:5;width:min(420px,calc(100% - 32px));box-shadow:0 6px 20px #0008}
-#drawer{position:fixed;left:0;right:0;bottom:0;z-index:4;background:linear-gradient(180deg,#1f2630,#181e26);border-top:1px solid var(--line);max-height:50vh;overflow:auto;padding:8px 16px}
-@media(max-width:600px){main{padding:12px 12px 90px}table{display:block;overflow-x:auto}}
-</style></head><body>
-<nav id="nav"><a data-v="lib" class="on">Matches</a><a data-v="ana">Analytics</a><a data-v="lab">Label</a><span class="sp"></span>
- <a id="stat" onclick="drawer()"></a><button onclick="$('#add').classList.toggle('hidden')">+ Add videos</button></nav>
+<link rel="stylesheet" href="/static/common.css"></head><body>
+<nav id="nav"><a data-v="lib" class="on">Matches</a><a data-v="ana">Analytics</a><a data-v="pla">Players</a><a data-v="lab">Label</a><a data-v="shr">Shares</a><span class="sp"></span>
+ <a id="stat" onclick="drawer()"></a><button onclick="$('#add').classList.toggle('hidden')">+ Add videos</button><button onclick="postj('/logout').then(()=>location='/login')">Sign out</button></nav>
 <div id="add" class="panel hidden"><h2>Add videos</h2><div class="in">
  <div class="row"><input type="file" id="file" accept="video/*" multiple></div>
  <div class="row"><input id="tag" placeholder="Match, e.g. DUWO08 vs WSV (optional)" style="flex:1"><select id="role"><option value="game">game</option><option value="training">training</option></select></div>
@@ -49,6 +23,15 @@ pre{background:#10141a;padding:8px;max-height:220px;overflow:auto;font-size:12px
  <div id="anabody"></div>
 </section>
 
+<section id="pla" class="hidden"><div id="plabody"></div></section>
+
+<section id="shr" class="hidden">
+ <div class="panel"><h2>Share links</h2><div class="in"><div id="shlist" class="mut">loading</div><p class="mut" style="margin:6px 0 0">A link is shown once when created; only its hash is stored, so a lost link cannot be recovered, only withdrawn and replaced.</p></div></div>
+ <div class="panel"><h2>People</h2><div class="in"><div id="ulist"></div>
+  <div class="row"><input id="un" placeholder="Name"><select id="ur"><option value="player">player</option><option value="coach">coach</option><option value="admin">admin</option></select><select id="up"></select><button class="go" onclick="addUser()">Create login link</button></div>
+  <div id="uout"></div></div></div>
+</section>
+
 <section id="lab" class="hidden">
  <div class="panel"><h2>Candidate</h2><div class="in">
   <div id="lhead"></div><div id="leval" class="mut" style="margin:4px 0 8px"></div>
@@ -62,17 +45,13 @@ pre{background:#10141a;padding:8px;max-height:220px;overflow:auto;font-size:12px
 </section>
 </main>
 <div id="drawer" class="hidden"><table id="jobt"></table><pre id="joblog" class="hidden"></pre></div>
-<script>
-const $=s=>document.querySelector(s),api=(p,o)=>fetch('/api'+p,o).then(r=>r.ok?r.json():r.text().then(t=>{throw t}));
+<script src="/static/common.js"></script><script>
 let sets=[],view='lib',cur=null,logJob=null,matches=[],q='',prevRun=0,skipped=[],lastLab=null,ball=null;
-const put=(p,b)=>api(p,{method:'PUT',body:JSON.stringify(b)});
 document.querySelectorAll('nav a[data-v]').forEach(a=>a.onclick=()=>show(a.dataset.v));
 function show(v){view=v;$('main').classList.toggle('wide',v=='lab');document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('hidden',s.id!=v));
  document.querySelectorAll('nav a[data-v]').forEach(a=>a.classList.toggle('on',a.dataset.v==v));
- if(v=='lib')loadMatches();if(v=='ana')anaInit();if(v=='lab')labNext()}
-const fmt=s=>{s=Math.round(s);return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+ if(v=='lib')loadMatches();if(v=='ana')anaInit();if(v=='lab')labNext();if(v=='pla')loadPlayers();if(v=='shr')loadShares()}
 const T=(m,k)=>k=='A'||k=='B'?m.teams[k]:k;
-const fail=e=>alert(typeof e=='string'?e:e.message);
 const pct=(x,y)=>y?Math.round(100*x/y)+'%':'-';
 
 async function refresh(){sets=await api('/sets');renderUntagged()}
@@ -90,7 +69,7 @@ async function addLink(){try{await api('/link',{method:'POST',body:JSON.stringif
 async function upload(){const fs=[...$('#file').files];if(!fs.length)return;const tag=$('#tag').value.trim(),role=$('#role').value;
  for(let i=0;i<fs.length;i++){await new Promise(done=>{const f=fs[i],x=new XMLHttpRequest();
   x.open('PUT',`/api/upload?name=${encodeURIComponent(f.name)}&role=${role}&match=${encodeURIComponent(tag)}`);
-  x.upload.onprogress=e=>$('#up').textContent=`${i+1} of ${fs.length}: ${Math.round(e.loaded/e.total*100)}%`;
+  x.setRequestHeader('X-Theia','1');x.upload.onprogress=e=>$('#up').textContent=`${i+1} of ${fs.length}: ${Math.round(e.loaded/e.total*100)}%`;
   x.onload=()=>{if(x.status>=300)$('#up').textContent='failed: '+x.responseText;done()};x.onerror=done;x.send(f)})}
  $('#up').textContent='done';$('#file').value='';await refresh();loadMatches()}
 
@@ -112,18 +91,19 @@ function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b
   <td>${rangeCells(st(v))}</td><td><button onclick="watchSet('${m.id}','${v.id}',0)">Watch</button> <button onclick="run('${v.id}')">Run</button> <a href="/api/sets/${v.id}/xlsx" style="color:var(--acc)">xlsx</a>
    <button title="Remove from this match" onclick="put('/sets/${v.id}/match',{title:''}).then(()=>{loadMatches();refresh()})">Untag</button></td></tr>`).join('')}</table>
   <div id="fp_${m.id}"></div>
-  <div class="row"><button onclick="post('/sets/${m.first_set}/reel')">${m.reel?'New reel':'Make reel'}</button><button onclick="post('/sets/${m.first_set}/clips')">Re-cut highlights</button></div>
+  <div id="ss_${m.id}"></div>
+  <div class="row"><button class="go" onclick="shareDlg({kind:'match',match:'${m.id}'},'this match')">Share match</button><button onclick="post('/sets/${m.first_set}/reel')">${m.reel?'New reel':'Make reel'}</button><button onclick="post('/sets/${m.first_set}/clips')">Re-cut highlights</button></div>
   ${m.reel?`<video controls preload="none" src="/api/matches/${m.id}/reel"></video>`:''}
-  ${m.clips.length?`<details><summary>Highlights (${m.clips.length})</summary>${m.clips.map(c=>`<div class="mut">Rally ${c.match_rally}</div><video controls preload="none" src="/api/matches/${m.id}/clips/${c.file}"></video>`).join('')}</details>`:''}
+  ${m.clips.length?`<details><summary>Highlights (${m.clips.length})</summary>${m.clips.map(c=>`<div class="mut">Rally ${c.match_rally} <button onclick="shareDlg({kind:'clip',match:'${m.id}',name:'${c.file}'},'this clip')">Share</button></div><video controls preload="none" src="/api/matches/${m.id}/clips/${c.file}"></video>`).join('')}</details>`:''}
   <div class="row"><b>Rallies</b><input placeholder="Filter" oninput="filterRallies('${m.id}',this.value.toLowerCase())"></div>
   <div id="rl_${m.id}" class="mut">loading</div>`;
- api(`/matches/${id}/rallies`).then(rs=>{$('#rl_'+id).className='';$('#rl_'+id).innerHTML=rs.length?rs.map(r=>rallyHtml(m,r)).join(''):'<p class="mut">No analysed rallies yet.</p>'})}
+ sheetPanel(id);api(`/matches/${id}/rallies`).then(rs=>{$('#rl_'+id).className='';$('#rl_'+id).innerHTML=rs.length?rs.map(r=>rallyHtml(m,r)).join(''):'<p class="mut">No analysed rallies yet.</p>'})}
 async function post(p){try{await api(p,{method:'POST'});drawer(true)}catch(e){fail(e)}}
 function rallyHtml(m,r){const part=m.videos.find(v=>v.id==r.set).label.split(' - ').pop();
  const text=`rally ${r.n} ${part} ${T(m,r.winner)||''} ${m.teams.A} ${m.teams.B} ${r.review.length?'review '+r.review.join(' '):''}`.toLowerCase();
  return `<details class="rally" data-text="${text}" ontoggle="if(this.open)rallyVideo(this,'${m.id}',${r.n})"><summary>Rally ${r.n}, ${part}, ${fmt(r.start_s)}, ${r.touches} touches,
-  ${r.winner?'point '+T(m,r.winner):'undecided'} <span class="mut">(${r.score_A} - ${r.score_B})</span>${r.review.length?` <span class="bad">review: ${r.review.join(', ')}</span>`:''}</summary>
-  <div class="rv"></div><button onclick="watchSet('${m.id}','${r.set}',${Math.max(0,r.start_s-6)})">Watch in the full set</button><p class="mut" style="margin:0">${T(m,r.serving_team)} served, ended: ${r.end}</p>
+  ${r.winner?'point '+T(m,r.winner):'undecided'} <span class="mut">(${r.score_A} - ${r.score_B})</span>${r.review.length?` <span class="bad">review: ${r.review.join(', ')}</span>`:''}${r.sheet&&r.sheet!='match'?` <span class="bad">scoresheet: ${r.sheet}</span>`:r.sheet?' <span class="ok">on scoresheet</span>':''}</summary>
+  <div class="rv"></div><button onclick="watchSet('${m.id}','${r.set}',${Math.max(0,r.start_s-6)})">Watch in the full set</button> <button onclick="shareDlg({kind:'rally',match:'${m.id}',n:${r.n}},'rally ${r.n}')">Share rally</button><p class="mut" style="margin:0">${T(m,r.serving_team)} served, ended: ${r.end}</p>
   <table><tr><th>Time</th><th>Team</th><th>Action</th><th></th></tr>${r.touch_list.map(t=>`<tr><td>${fmt(t.time_s)}</td><td>${T(m,t.team)}</td><td>${t.action}</td><td class="bad">${t.flag?'models disagree':''}</td></tr>`).join('')}</table></details>`}
 function watchSet(mid,sid,t){const m=matches.find(x=>x.id==mid),v=m.videos.find(x=>x.id==sid),b=$('#fp_'+mid);
  b.innerHTML=`<div class="row"><b>${v.label.split(' - ').pop()}, full video</b><button onclick="this.closest('[id^=fp_]').innerHTML=''">Close</button></div>
@@ -132,6 +112,35 @@ function watchSet(mid,sid,t){const m=matches.find(x=>x.id==mid),v=m.videos.find(
 function rallyVideo(d,mid,n){const b=d.querySelector('.rv');if(b.dataset.done)return;b.dataset.done=1;b.innerHTML=`<video controls autoplay muted playsinline src="/api/matches/${mid}/rally/${n}.mp4"></video>`}
 function filterRallies(mid,t){document.querySelectorAll(`#rl_${mid}>details`).forEach(d=>d.style.display=d.dataset.text.includes(t)?'':'none')}
 
+async function sheetPanel(id){const b=$('#ss_'+id);let d;try{d=await api(`/matches/${id}/scoresheet`)}catch(e){return}
+ const sd=d.data||{roster:{A:[],B:[]},sets:[]},ros=t=>sd.roster[t].map(e=>e.number+' '+e.name).join('\n'),n=Math.max(d.sets.length,sd.sets.length);
+ const cmp=d.compare.sets.length?`<table><tr><th>Set</th><th>Sheet points</th><th>Rallies counted</th><th>Agree</th><th>Wrong winner</th><th>Missed</th><th>Extra</th></tr>${d.compare.sets.map(c=>`<tr><td>${esc(d.sets[d.compare.sets.indexOf(c)]||c.set)}</td><td>${c.sheet_points}</td><td>${c.rallies}</td><td>${Math.round(c.agree*100)}%</td><td>${c.mismatch}</td><td>${c.missing}</td><td>${c.extra}</td></tr>`).join('')}</table>`:'';
+ b.innerHTML=`<details class="panel" style="margin:8px 0"><summary><b>Scoresheet</b> ${d.file?(d.data?'<span class="ok">entered</span>':'<span class="bad">uploaded, not entered</span>'):'<span class="mut">none</span>'}</summary><div class="in">
+  <div class="row"><input type="file" id="sf_${id}" accept="image/*,.pdf"><button onclick="sheetUp('${id}')">Upload</button>${d.file?`<a style="color:var(--acc)" target="_blank" href="/api/matches/${id}/scoresheet/file">open photo</a><button onclick="sheetOcr('${id}')">Read text (draft)</button>`:''}</div>
+  <pre id="so_${id}" class="hidden"></pre>
+  <p class="mut">Team A is ours (near camera). One line per player: number, then name. Points: the team that won each point in order, e.g. AABABBA.</p>
+  <div class="row" style="align-items:flex-start"><textarea id="ra_${id}" rows="8" placeholder="7 Anna">${esc(ros('A'))}</textarea><textarea id="rb_${id}" rows="8" placeholder="12 Opponent">${esc(ros('B'))}</textarea></div>
+  <table><tr><th>Set</th><th>A</th><th>B</th><th>Points in order</th></tr>${Array.from({length:Math.max(n,1)},(_,i)=>{const s=sd.sets[i]||{};return`<tr><td>${i+1}</td><td><input size="3" id="sa_${id}_${i}" value="${s.score_A??''}"></td><td><input size="3" id="sb_${id}_${i}" value="${s.score_B??''}"></td><td><input id="sp_${id}_${i}" style="width:100%" value="${esc(s.points||'')}"></td></tr>`}).join('')}</table>
+  <div class="row"><button class="go" onclick="sheetSave('${id}',${Math.max(n,1)})">Save sheet</button><span id="sm_${id}" class="mut"></span></div>${cmp}</div></details>`}
+async function sheetUp(id){const f=$('#sf_'+id).files[0];if(!f)return;try{await api(`/matches/${id}/scoresheet?name=${encodeURIComponent(f.name)}`,{method:'PUT',body:f});sheetPanel(id)}catch(e){fail(e)}}
+async function sheetOcr(id){const p=$('#so_'+id);p.classList.remove('hidden');p.textContent='reading, this takes a minute';try{p.textContent=(await api(`/matches/${id}/scoresheet/ocr`,{method:'POST'})).lines.join('\n')}catch(e){p.textContent=e}}
+function parseRoster(t){return t.split('\n').map(l=>l.trim()).filter(Boolean).map(l=>{const m=l.match(/^#?(\d{1,2})\s*(.*)$/);if(!m)throw 'bad roster line: '+l;return{number:+m[1],name:m[2]}})}
+async function sheetSave(id,n){try{const sets=[];for(let i=0;i<n;i++)sets.push({score_A:$(`#sa_${id}_${i}`).value,score_B:$(`#sb_${id}_${i}`).value,points:$(`#sp_${id}_${i}`).value});
+ const r=await put(`/matches/${id}/scoresheet/data`,{roster:{A:parseRoster($('#ra_'+id).value),B:parseRoster($('#rb_'+id).value)},sets:sets.filter(s=>s.score_A||s.score_B||s.points)});
+ $('#sm_'+id).textContent=r.warnings.length?r.warnings.join('; '):'saved';loadMatches()}catch(e){fail(e)}}
+async function loadPlayers(){const ps=await api('/players');$('#plabody').innerHTML=`<div class="panel"><h2>Players</h2><div class="in">${ps.length?`<table><tr><th>Name</th><th>Numbers by match</th><th></th></tr>${ps.map(p=>`<tr><td>${esc(p.name)}</td><td class="mut">${p.numbers.map(n=>'#'+n.number).join(', ')}</td><td><button onclick="playerPage(${p.id})">Results</button></td></tr>`).join('')}</table>`:'<span class="mut">No players yet. Enter a scoresheet roster on a match.</span>'}
+ <div class="row"><input id="pn" placeholder="Add a player"><button onclick="postj('/players',{name:$('#pn').value}).then(loadPlayers).catch(fail)">Add</button></div></div></div><div id="pp"></div>`}
+async function playerPage(id){const r=await api('/players/'+id),t=r.total;$('#pp').innerHTML=`<div class="panel"><h2>${esc(r.player.name)}</h2><div class="in">${t.touches} touches, ${t.serves} serves, ${t.aces} aces, ${t.attacks} attacks, ${t.kills} kills, ${t.receptions} receptions, ${t.errors} errors.
+ <div class="row"><button class="go" onclick="shareDlg({kind:'player',player_id:${id}},'${esc(r.player.name)}')">Share results and clips</button></div>
+ <table><tr><th>Match</th><th>#</th><th>Touches</th><th>Kills</th><th>Aces</th></tr>${r.matches.map(x=>`<tr><td>${esc(x.title)}</td><td>${x.number}</td><td>${x.stats?x.stats.touches:'-'}</td><td>${x.stats?x.stats.kills:'-'}</td><td>${x.stats?x.stats.aces:'-'}</td></tr>`).join('')}</table>
+ ${r.clips.map(c=>`<div class="mut">Rally ${c.rally}, ${esc(c.actions.join(', '))}</div><video controls preload="none" src="/api/matches/${encodeURIComponent(c.match)}/clips/${encodeURIComponent(c.file)}"></video>`).join('')}</div></div>`}
+async function loadShares(){const [ss,us,ps]=await Promise.all([api('/shares'),api('/users'),api('/players')]);const now=Date.now()/1000;
+ $('#shlist').innerHTML=ss.length?`<table><tr><th>What</th><th>Created</th><th>Expires</th><th>Views</th><th></th></tr>${ss.map(s=>{const t=JSON.parse(s.target),live=!s.revoked_at&&s.expires_at>now;return`<tr><td>${s.kind} ${esc(t.match||'')} ${t.n??''}${esc(t.name||'')}${s.locked?' (passcode)':''}</td><td>${new Date(s.created*1000).toLocaleString()}</td><td class="${live?'':'bad'}">${s.revoked_at?'withdrawn':new Date(s.expires_at*1000).toLocaleString()}</td><td>${s.views}${s.max_views?' of '+s.max_views:''}</td><td>${live?`<button onclick="api('/shares/${s.id}',{method:'DELETE'}).then(loadShares)">Withdraw</button>`:''}</td></tr>`}).join('')}</table>`:'No shares yet.';
+ $('#ulist').innerHTML=`<table><tr><th>Name</th><th>Role</th><th>Player</th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.name)}</td><td>${u.role}</td><td>${esc(u.player||'')}</td><td><button onclick="relink(${u.id})">New login link</button> <button onclick="if(confirm('Remove ${esc(u.name)}?'))api('/users/${u.id}',{method:'DELETE'}).then(loadShares)">Remove</button></td></tr>`).join('')}</table>`;
+ $('#up').innerHTML='<option value="">no player</option>'+ps.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}
+async function addUser(){try{const r=await postj('/users',{name:$('#un').value,role:$('#ur').value,player_id:+$('#up').value||null});showLink(r.login_url);loadShares()}catch(e){fail(e)}}
+async function relink(id){try{showLink((await postj(`/users/${id}/link`)).login_url)}catch(e){fail(e)}}
+function showLink(u){$('#uout').innerHTML=`<div class="row"><input readonly value="${esc(u)}" style="flex:1" onclick="this.select()"><span class="mut">one-time link, valid 7 days</span></div>`}
 async function anaInit(){if(!matches.length)await loadMatches();loadAna()}
 async function loadAna(){const id=$('#asel').value;if(!id){$('#anabody').innerHTML='<p class="mut">No matches.</p>';return}
  const a=await api(`/matches/${id}/analytics`),t=a.teams,S=a.stats,A=S.A,B=S.B,sum=o=>Object.values(o).reduce((x,y)=>x+y,0);
@@ -156,7 +165,7 @@ function playersPanel(t,p){if(!p||!p.numbers)return '<div class="panel"><h2>By s
  return `<div class="panel"><h2>${t.A} by shirt number</h2><div class="in"><p class="mut" style="margin-top:0">Number readable at ${p.coverage[0]} of ${p.coverage[1]} touches; the rest are not attributed.
   Errors count only when the player made the last touch of a rally ${t.A} lost.</p>
   <table><tr><th>#</th><th>Touches</th><th>Serves</th><th>Aces</th><th>Serve err</th><th>Attacks</th><th>Kills</th><th>Attack err</th><th>Receptions</th><th>Reception err</th><th>Other err</th></tr>
-  ${Object.entries(p.numbers).map(([n,d])=>`<tr><td>${n}</td><td>${d.touches}</td><td>${d.actions.serve||0}</td><td>${d.aces}</td><td>${e(d,'serve')}</td><td>${d.actions.attack||0}</td><td>${d.kills}</td><td>${e(d,'attack')}</td><td>${d.actions.reception||0}</td><td>${e(d,'reception')}</td><td>${oth(d)}</td></tr>`).join('')}</table></div></div>`}
+  ${Object.entries(p.numbers).map(([n,d])=>`<tr><td>${n}${p.names&&p.names[n]?' '+esc(p.names[n]):''}</td><td>${d.touches}</td><td>${d.actions.serve||0}</td><td>${d.aces}</td><td>${e(d,'serve')}</td><td>${d.actions.attack||0}</td><td>${d.kills}</td><td>${e(d,'attack')}</td><td>${d.actions.reception||0}</td><td>${e(d,'reception')}</td><td>${oth(d)}</td></tr>`).join('')}</table></div></div>`}
 
 const KEYMAP={s:['serve','A'],r:['reception','A'],t:['set','A'],a:['attack','A'],b:['block','A'],d:['dig','A'],f:['free-ball','A'],
  1:['serve','B'],2:['reception','B'],3:['set','B'],4:['attack','B'],5:['block','B'],6:['dig','B'],7:['free-ball','B'],n:['no-touch',null],o:['ignore',null]};

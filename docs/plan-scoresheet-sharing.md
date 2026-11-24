@@ -1,6 +1,6 @@
 # Plan: scoresheet, player database, sharing, docker
 
-Status: plan only, nothing built. Decisions needed from David are at the end.
+Status: built (see docs/deploy.md for the steps on the Docker host). Differences from the plan: no email; an admin creates people and sends a one-time login link; share links are shown once. Decisions needed from David are at the end.
 
 ## 1. Scoresheet per match
 Upload (PNG/JPG/PDF photo or scan) on a match, next to the videos.

@@ -23,7 +23,9 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
+from . import auth, share, sheet, players
 from .paths import Game, home
+from .players import roster_of
 
 GAME_ID = "web"
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm"}
@@ -31,7 +33,10 @@ ROLES = ("training", "game")
 LABEL_SPREAD_S = 0.8  # shortcut: one constant for every touch type; lower it if fast block/dig pairs get merged
 LABELS = ["serve", "reception", "set", "attack", "block", "dig", "free-ball", "no-touch"]
 
-app = FastAPI(title="theia")
+app = FastAPI(title="theia", docs_url=None, redoc_url=None, openapi_url=None)
+app.middleware("http")(auth.middleware)
+for _r in (auth.router, sheet.router, players.router, share.router):
+    app.include_router(_r)
 JOBS: dict[str, dict] = {}
 _lock = threading.Lock()
 
@@ -381,8 +386,14 @@ def build_missing_proxies() -> None:
             continue
 
 
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
+
+
 @app.on_event("startup")
 def _startup():
+    auth.bootstrap()
     scan()
     threading.Thread(target=build_missing_proxies, daemon=True).start()
 
@@ -587,7 +598,11 @@ def api_matches():
 
 @app.get("/api/matches/{mid}/rallies")
 def api_match_rallies(mid: str):
-    return match_rallies(mid)
+    from .sheet import compare
+
+    rows = match_rallies(mid)
+    st = compare(mid, rows)["rallies"]  # scoresheet check per rally (empty without a confirmed sheet)
+    return [{**r, "sheet": st.get(r["n"])} for r in rows]
 
 
 @app.get("/api/matches/{mid}/rally/{n}.mp4")
@@ -624,6 +639,9 @@ def match_players(mid: str) -> dict:
     if not parts:
         return {}
     keep = vote(pd.concat([p for _, p in parts]))
+    names = roster_of(mid)
+    if names:  # the scoresheet says which numbers exist on the team: a read of any other number is noise
+        keep = {n: c for n, c in keep.items() if n in names}
     res, total, read = {}, 0, 0
     fresh = lambda: {"touches": 0, "actions": {}, "kills": 0, "aces": 0, "errors": {}}
     for sid, p in parts:
@@ -650,7 +668,8 @@ def match_players(mid: str) -> dict:
                     d["errors"][last.decoded] = d["errors"].get(last.decoded, 0) + 1
             if r.winner == "A" and r.serving_team == "A" and r.touches <= 2 and n_first is not None:
                 res.setdefault(n_first, fresh())["aces"] += 1
-    return {"coverage": [read, total], "numbers": dict(sorted(res.items(), key=lambda kv: -kv[1]["touches"]))}
+    return {"coverage": [read, total], "names": {n: names[n] for n in res if names.get(n)},
+            "numbers": dict(sorted(res.items(), key=lambda kv: -kv[1]["touches"]))}
 
 
 @app.get("/api/matches/{mid}/analytics")
@@ -714,12 +733,8 @@ def api_clip(mid: str, name: str):
     return FileResponse(p, media_type="video/mp4")
 
 
-@app.put("/api/sets/{sid}/winner")
-async def api_set_winner(sid: str, req: Request):
-    """Who really won this game (video): "A" (near team), "B", or empty to clear. Used to check the analysis."""
-    w = (await req.json()).get("winner") or None
-    if w not in (None, "A", "B"):
-        raise HTTPException(400, "winner must be A, B or empty")
+def set_winner(sid: str, w: str | None) -> None:
+    """Who really won this game (video): "A" (near team), "B", or None to clear."""
     g = game()
     cfg = g.load()
     g.set_config(sid)
@@ -727,6 +742,15 @@ async def api_set_winner(sid: str, req: Request):
     if w is None:
         cfg["sets"][sid].pop("winner")
     g.save(cfg)
+
+
+@app.put("/api/sets/{sid}/winner")
+async def api_set_winner(sid: str, req: Request):
+    """Who really won this game (video): "A" (near team), "B", or empty to clear. Used to check the analysis."""
+    w = (await req.json()).get("winner") or None
+    if w not in (None, "A", "B"):
+        raise HTTPException(400, "winner must be A, B or empty")
+    set_winner(sid, w)
     return {"ok": True}
 
 
@@ -948,14 +972,26 @@ STATIC = Path(__file__).parent / "web_static"
 
 
 @app.get("/", response_class=HTMLResponse)
-def index():
-    return (STATIC / "index.html").read_text()
+def index(request: Request):
+    return (STATIC / ("me.html" if request.state.user["role"] == "player" else "index.html")).read_text()
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page():
+    return (STATIC / "login.html").read_text()
+
+
+@app.get("/static/{name}")
+def static_file(name: str):
+    if name not in ("common.js", "common.css"):
+        raise HTTPException(404)
+    return FileResponse(STATIC / name, media_type="text/javascript" if name.endswith(".js") else "text/css")
 
 
 def main(host: str = "0.0.0.0", port: int = 8000):
     import uvicorn
 
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    uvicorn.run(app, host=host, port=port, log_level="warning", proxy_headers=True, forwarded_allow_ips="*")
 
 
 if __name__ == "__main__":

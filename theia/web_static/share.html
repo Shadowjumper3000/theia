@@ -1,0 +1,26 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>Theia</title>
+<style>:root{--mut:#a3afbf;--line:#2e3846}body{margin:0;min-height:100vh;font:15px/1.5 system-ui,sans-serif;background:#12161d;color:#e6eaf0}
+main{max-width:760px;margin:0 auto;padding:16px}h1{font-size:20px;margin:8px 0}.mut{color:var(--mut)}
+video{width:100%;background:#000;border-radius:4px;margin:8px 0;display:block}
+.p{background:#1d2530;border:1px solid var(--line);border-radius:6px;padding:10px 14px;margin:12px 0}
+input,button{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:4px;background:#161c24;color:#e6eaf0}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:4px 8px 4px 0;border-bottom:1px solid var(--line)}
+@media(max-width:600px){table{display:block;overflow-x:auto}}</style></head><body><main id="m">Loading</main>
+<script>
+const tok=location.pathname.split('/')[2],V=k=>`/s/${tok}/v/${k}`,esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const vid=(k,auto)=>`<video controls preload="metadata" playsinline ${auto?'autoplay muted':''} src="${V(k)}"></video>`;
+async function load(){const r=await fetch('/api/s/'+tok);if(!r.ok){m.innerHTML='<h1>Link not available</h1><p class="mut">This link has expired or was withdrawn.</p>';return}
+ const d=await r.json();if(d.locked){m.innerHTML='<h1>Passcode needed</h1><div class="p"><input id="c" type="password" placeholder="Passcode"> <button id="b">Open</button><div id="e" class="mut"></div></div>';
+  b.onclick=async()=>{const u=await fetch(`/api/s/${tok}/unlock`,{method:'POST',headers:{'X-Theia':'1'},body:JSON.stringify({code:c.value})});u.ok?load():e.textContent='Wrong passcode'};return}
+ const exp=new Date(d.expires_at*1000).toLocaleDateString();let h='';
+ if(d.kind=='player'){const t=d.total;h=`<h1>${esc(d.title)}</h1><div class="p">${t.touches} touches, ${t.serves} serves, ${t.aces} aces, ${t.attacks} attacks, ${t.kills} kills, ${t.receptions} receptions, ${t.errors} errors</div>
+  <table><tr><th>Match</th><th>#</th><th>Touches</th><th>Kills</th><th>Aces</th></tr>${d.matches.map(x=>`<tr><td>${esc(x.title)}</td><td>${x.number}</td><td>${x.stats?x.stats.touches:'-'}</td><td>${x.stats?x.stats.kills:'-'}</td><td>${x.stats?x.stats.aces:'-'}</td></tr>`).join('')}</table>
+  <h1>Best clips</h1>${d.clips.length?d.clips.map(c=>vid(c.key)).join(''):'<p class="mut">No clips yet.</p>'}`}
+ else if(d.videos){h=`<h1>${esc(d.title)}</h1><p class="mut">${esc(d.teams.A)} vs ${esc(d.teams.B)}${d.date?', '+esc(d.date):''}${d.n?', rally '+d.n:''}</p>${d.videos.map(k=>vid(k,1)).join('')}`}
+ else{h=`<h1>${esc(d.title)}</h1><p class="mut">${esc(d.teams.A)} ${d.games?d.games[0]+' : '+d.games[1]:'vs'} ${esc(d.teams.B)}${d.date?', '+esc(d.date):''}</p>${d.reel?'<h1>Highlight reel</h1>'+vid('reel'):''}
+  ${d.clips.length?'<h1>Best moments</h1>'+d.clips.map(c=>vid(c.key)).join(''):''}
+  <h1>Rallies</h1>${d.rallies.map(r=>`<details><summary>Rally ${r.n}, ${r.score[0]} - ${r.score[1]}</summary><div data-k="${r.key}"></div></details>`).join('')}`}
+ m.innerHTML=h+`<p class="mut">Link valid until ${exp}.</p>`;
+ m.querySelectorAll('details').forEach(x=>x.ontoggle=()=>{const b=x.querySelector('div');if(x.open&&!b.innerHTML)b.innerHTML=vid(b.dataset.k,1)})}
+load();
+</script></body></html>

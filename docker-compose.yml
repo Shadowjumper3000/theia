@@ -1,9 +1,17 @@
-# One container: web UI, API and the jobs it spawns. Everything stateful lives in ./data-home (mounted at /data).
+# One container: web UI, API and the jobs it spawns. Everything stateful lives in ./ (mounted at /data):
+# input/, work/, output/, models/ and data/ (data/theia.db = accounts, players, scoresheets, shares: back this up).
 services:
   theia:
     build: .
     restart: unless-stopped
-    ports: ["${THEIA_BIND:-127.0.0.1}:8000:8000"]   # set THEIA_BIND to the Tailscale IP to reach it from the tailnet
+    environment:
+      THEIA_BASE_URL: https://theia.davidhoerz.com   # share and login links are built from this
+    ports: ["${THEIA_BIND:-127.0.0.1}:8000:8000"]   # THEIA_BIND=<tailscale ip> for tailnet access without the proxy
     volumes:
-      - ./:/data            # input/, work/, output/, data/, models/ as on atlas
+      - ./:/data
     mem_limit: 6g
+    networks: [default, npm]
+networks:
+  npm:
+    external: true
+    name: ${NPM_NETWORK:-npm}   # the Nginx Proxy Manager network; in NPM point theia.davidhoerz.com at theia:8000

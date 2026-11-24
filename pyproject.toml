@@ -38,7 +38,7 @@ build-backend = "setuptools.build_meta"
 packages = ["theia"]
 
 [tool.setuptools.package-data]
-theia = ["web_static/*.html"]
+theia = ["web_static/*.html", "web_static/*.js", "web_static/*.css"]
 
 [tool.pyright]
 venvPath = "."
