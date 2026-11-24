@@ -192,7 +192,7 @@ def find_drop(audio: np.ndarray, sr: int = MUSIC_SR) -> dict:
     return {"drop_s": t0 * 0.02, "beat_s": float(beat), "dur_s": len(audio) / sr}
 
 
-def pick_track(seed: str, lib: Path | None = None) -> dict | None:
+def pick_track(seed: str, lib: Path | None = None, song: str = "") -> dict | None:
     """A random hype-labelled song from the library (stable per seed), with its drop and beat."""
     import hashlib
     import json
@@ -203,7 +203,7 @@ def pick_track(seed: str, lib: Path | None = None) -> dict | None:
 
     lib = lib or music_dir()
     songs = sorted(f for f in lib.rglob("*") if f.suffix.lower() in {".mp3", ".m4a", ".flac", ".wav", ".ogg", ".opus"}
-                   and is_hype(f, lib)) if lib.exists() else []
+                   and is_hype(f, lib) and song.lower() in f.name.lower()) if lib.exists() else []
     cache_f = home() / "work" / "music_analysis.json"
     cache = json.loads(cache_f.read_text()) if cache_f.exists() else {}
     random.Random(seed).shuffle(songs)
@@ -257,10 +257,10 @@ def plan_reel(scored: pd.DataFrame, beat_s: float, drop_s: float, target_s: floa
 
 
 def make_reel(parts: list[dict], out: Path, seed: str, title: str, target_s: float = 45.0,
-              team: str = "A") -> dict | None:
+              team: str = "A", song: str = "") -> dict | None:
     """30-60 s compilation of a match's hottest moments (across all its sets), cut on the beat of
     a hype song so the best moment hits the bass drop. None without a hype-labelled song."""
-    track = pick_track(seed)
+    track = pick_track(seed, song=song)
     if track is None:
         return None
     scored = score_parts(parts, team)

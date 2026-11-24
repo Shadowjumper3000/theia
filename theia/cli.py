@@ -446,7 +446,7 @@ def cmd_reel(args):
     for mid, sets in match_groups(game, args.sets).items():
         parts, title = _match_parts(game, mid, sets)
         out = game.output / f"{mid}_reel.mp4"
-        info = make_reel(parts, out, args.seed or mid, title, args.length, args.team) if parts else None
+        info = make_reel(parts, out, args.seed or mid, title, args.length, args.team, args.song) if parts else None
         if info is None:
             raise SystemExit(f"[{mid}] no reel: need analysed sets (`theia actions`) and a song labelled hype in the music folder (THEIA_MUSIC)")
         print(f"[{mid}] {info['length_s']}s reel from {info['sets']} to {Path(info['file']).name} (drop {info['drop_s']:.1f}s) -> {out}")
@@ -588,6 +588,7 @@ def main(argv=None):
     stage_parser("who", "nearest player and shirt number at each near-team touch; needs `actions`", cmd_who)
     rl = stage_parser("reel", "30-60 s hype reel cut to a hype song, best moment on the bass drop; needs `actions`",
                       cmd_reel)
+    rl.add_argument("--song", default="", help="part of a hype song's file name")
     rl.add_argument("--seed", help="pick another song / take (default: the match id)")
     rl.add_argument("--team", default="A", choices="AB", help="whose highlights (A = near the camera)")
     rl.add_argument("--length", type=float, default=45.0, help="target seconds, 30-60")
