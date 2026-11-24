@@ -25,6 +25,14 @@ def loudness_db(audio: np.ndarray, sr: int) -> np.ndarray:
     return 20 * np.log10(np.sqrt((w ** 2).mean(1)) + 1e-6)
 
 
+def hit_loudness_db(audio: np.ndarray, sr: int) -> np.ndarray:
+    """Level per 50 ms in the band where a ball hit lives (100-1000 Hz): shoe squeaks (1-4 kHz, sustained) and the
+    referee's whistle fall outside it, so they do not pass for impacts."""
+    from scipy.signal import butter, sosfilt
+
+    return loudness_db(sosfilt(butter(4, [100, 1000], "band", fs=sr, output="sos"), audio), sr)
+
+
 def ball_speed(balls: pd.DataFrame, fps: float, frame_h: int) -> pd.Series:
     """Ball speed per frame in frame heights per frame, from consecutive-frame detections.
     A 3-frame median drops one-frame detector jumps, which would otherwise be the "fastest" moment."""
@@ -63,7 +71,8 @@ def rally_signals(rallies: pd.DataFrame, touches: pd.DataFrame, cands: pd.DataFr
         w = lambda a, b: slice(max(0, int(a / _WIN_S)), int(b / _WIN_S) + 1)
         post = speed[(speed.index >= f) & (speed.index <= f + 0.5 * fps)]
         rows.append({"rally": r.rally, "start_s": r.start_s, "end_s": r.end_s, "touches": r.touches,
-                     "volume": loud_db[w(t_s - 0.1, t_s + 0.2)].max() - np.median(loud_db[w(t_s - 4, t_s + 4)]),
+                     "volume": loud_db[w(t_s - 0.1, t_s + 0.2)].max()
+                     - max(np.median(loud_db[w(t_s - 4, t_s + 4)]), np.median(loud_db[w(t_s - 0.5, t_s + 0.5)])),  # a sustained sound is no impact
                      "speed": post.max() if len(post) else 0.0, "spike": 0.0 if np.isnan(spike) else spike,
                      "length": r.touches, "spike_s": t_s, "peak_s": t_s, "fallback": fallback, "kill": kill})
 
@@ -112,7 +121,7 @@ def score_parts(parts: list[dict], team: str = "A", audio_sr: int = 16000) -> pd
             offset += int(p.get("rally_total") or 0)
             continue
         fps = p["meta"]["fps"]
-        loud = loudness_db(extract_audio(p["video"], 0.0, None, audio_sr), audio_sr)
+        loud = hit_loudness_db(extract_audio(p["video"], 0.0, None, audio_sr), audio_sr)
         sig.append(rally_signals(p["rallies"], p["touches"], p["cands"], ball_speed(p["balls"], fps, p["meta"]["height"]),
                                  loud, fps, team, p.get("player_times")).assign(set=p["set"]))
         sig[-1]["match_rally"] = sig[-1].rally + offset  # numbering runs on across the match's videos
@@ -120,7 +129,7 @@ def score_parts(parts: list[dict], team: str = "A", audio_sr: int = 16000) -> pd
     return rank_rallies(pd.concat(sig, ignore_index=True)) if sig else pd.DataFrame()
 
 
-def clip_window(peak_s: float, max_s: float = 3.0) -> tuple[float, float]:
+def clip_window(peak_s: float, max_s: float = 4.0) -> tuple[float, float]:
     """Short-form cut around the hit: 60% of the length builds up to it, 40% shows the ball landing and the reaction."""
     a = max(0.0, peak_s - 0.6 * max_s)
     return a, a + max_s
@@ -132,7 +141,7 @@ def cut(video: str, a: float, b: float, out: Path, title: str = "") -> None:
                     str(out)], check=True)
 
 
-def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_s: float = 3.0,
+def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_s: float = 4.0,
                team: str = "A") -> pd.DataFrame:
     """The match's best rallies as separate clips (all sets of the match ranked together)."""
     scored = score_parts(parts, team).drop_duplicates(["set", "rally"]).head(top)
@@ -251,7 +260,7 @@ def plan_reel(scored: pd.DataFrame, beat_s: float, drop_s: float, target_s: floa
     # the cuts speed up as intensity builds: 4 beats, then 3 before the drop; 3, then 2 after it
     n_pre, t_pre, nbs = 0, 0.0, []
     while n_pre < len(rest) and t_pre < 0.4 * target_s:
-        nb = 4 if n_pre < 2 else 3
+        nb = 5 if n_pre < 2 else 4
         if t_pre + nb * beat_s + seg > drop_s:  # the song must have room for the build-up
             break
         nbs.append(nb)
@@ -259,7 +268,7 @@ def plan_reel(scored: pd.DataFrame, beat_s: float, drop_s: float, target_s: floa
         n_pre += 1
     n_post = min(len(rest) - n_pre, max(0, int((target_s - t_pre - 2 * seg) / (2 * beat_s))))
     chosen = sorted(rest[:n_pre + n_post], key=lambda m: m[0])  # strongest kept, weakest first
-    post_nb = [3 if i < max(1, n_post // 4) else 2 for i in range(n_post)]
+    post_nb = [4 if i < max(1, n_post // 4) else 3 for i in range(n_post)]
     plan = [at(st, m, nb) for (_, st, m), nb in zip(chosen[:n_pre], nbs)]
     plan += [(bset, best - seg, seg), (bset, best, seg)]
     plan += [at(st, m, nb) for (_, st, m), nb in zip(chosen[n_pre:], post_nb)]

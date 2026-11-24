@@ -119,7 +119,7 @@ def _xy(v) -> tuple[float, float]:
 SURE = 0.6  # a view counts as having an opinion above this; two sure views that differ are a real disagreement
 
 
-def prior_adjust(p: np.ndarray, iters: int = 100) -> tuple[np.ndarray, np.ndarray]:
+def prior_adjust(p: np.ndarray, iters: int = 100, strength: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
     """Class-prior correction by EM (Saerens et al. 2002). The model was fitted with equal class weights
     (prior 1/K each); estimate the real class mix of the unlabelled candidates and re-weight to it."""
     k = p.shape[1]
@@ -132,7 +132,7 @@ def prior_adjust(p: np.ndarray, iters: int = 100) -> tuple[np.ndarray, np.ndarra
         prior = new
         if done:
             break
-    q = p * (prior / train)
+    q = p * (prior / train) ** strength  # 1 = fully the candidates' own mix; less keeps recall of real touches
     return q / q.sum(1, keepdims=True), prior
 
 
@@ -166,7 +166,7 @@ class ActionModel:
         self.classes = list(self.act_img.classes_)
         return self
 
-    def predict(self, frames: np.ndarray, img: np.ndarray, traj: np.ndarray, adjust: bool = False
+    def predict(self, frames: np.ndarray, img: np.ndarray, traj: np.ndarray, adjust: bool | float = False
                 ) -> tuple[pd.DataFrame, np.ndarray]:
         """Per candidate: action, p_touch, p_a; plus the (n, len(TOUCHES)) touch-type probabilities.
         adjust=True re-weights the classes to the mix of these candidates (all of a video's, mostly non-touches):
@@ -176,7 +176,7 @@ class ActionModel:
         pa = np.sqrt(p_img * p_traj)
         pa /= pa.sum(1, keepdims=True)
         if adjust:
-            pa, self.prior_ = prior_adjust(pa)
+            pa, self.prior_ = prior_adjust(pa, strength=1.0 if adjust is True else float(adjust))
         pt = np.sqrt(self.team_img.predict_proba(z) * self.team_traj.predict_proba(np.hstack([traj, z[:, :32]])))
         p_a = pt[:, list(self.team_img.classes_).index("A")] / pt.sum(1)
         names = np.array(self.classes)
@@ -319,11 +319,41 @@ def decode_rally(probs: np.ndarray, p_a: np.ndarray, floor: float = 1e-3) -> tup
     return [a for a, _ in seq], [t for _, t in seq]
 
 
+def keep_touches(p: np.ndarray, frames: np.ndarray, fps: float, hi: float, lo: float | None = None,
+                 hys_s: float = 3.0) -> np.ndarray:
+    """Touch decision with hysteresis: candidates at or above `hi` are touches; one at or above `lo` is too if a touch
+    is within `hys_s` seconds (play is going on there, so the bar for the next touch is lower)."""
+    keep = p >= hi
+    if lo is None or lo >= hi:
+        return keep
+    order = np.argsort(frames)
+    f = frames[order].astype(float)
+    k = keep[order]
+    cand = (p[order] >= lo) & ~k
+    for _ in range(4):  # chains: a newly kept touch can pull in the next one
+        kf = f[k]
+        if not len(kf):
+            break
+        i = np.searchsorted(kf, f)
+        near = np.minimum(np.abs(f - kf[np.clip(i, 0, len(kf) - 1)]), np.abs(f - kf[np.clip(i - 1, 0, len(kf) - 1)])) <= hys_s * fps
+        add = cand & near
+        if not add.any():
+            break
+        k = k | add
+        cand = cand & ~add
+    out = np.zeros_like(keep)
+    out[order] = k
+    return out
+
+
 def decode_touches(pred: pd.DataFrame, touch_p: np.ndarray, fps: float, gap_s: float = 4.0,
-                   touch_threshold: float = 0.5) -> pd.DataFrame:
-    """Keep likely touches, split them into rallies at gaps, decode each with the grammar
+                   touch_threshold: float = 0.5, lo_threshold: float | None = None, hys_s: float = 3.0,
+                   serve_threshold: float | None = None) -> pd.DataFrame:
+    """Keep likely touches (see keep_touches), split them into rallies at gaps, decode each with the grammar
     (adds `decoded` action and `decoded_team`)."""
-    keep = pred.p_touch.to_numpy() >= touch_threshold
+    keep = keep_touches(pred.p_touch.to_numpy(), pred.frame.to_numpy(), fps, touch_threshold, lo_threshold, hys_s)
+    if serve_threshold is not None and "p_serve" in pred:  # a likely serve opens a rally even when P(touch) is low (far serves, aces)
+        keep |= pred.p_serve.to_numpy() >= serve_threshold
     t = pred[keep].copy()
     pt = touch_p[keep]
     t["rally_seq"] = (t.frame.diff().fillna(0) > gap_s * fps).cumsum()
@@ -452,6 +482,7 @@ def evaluate(model: ActionModel, inputs: dict[str, dict]) -> dict:
 
 def run_set(model: ActionModel, d: dict, s) -> tuple[pd.DataFrame, list]:
     """Touches (decoded) and rallies for one set."""
-    pred, touch_p = model.predict(d["frames"], d["img"], d["traj"], adjust=True)
-    touches = decode_touches(pred, touch_p, d["meta"]["fps"], s.action_rally_gap_s, s.action_touch_threshold)
+    pred, touch_p = model.predict(d["frames"], d["img"], d["traj"], adjust=s.action_prior_strength)
+    touches = decode_touches(pred, touch_p, d["meta"]["fps"], s.action_rally_gap_s, s.action_touch_threshold,
+                             s.action_touch_lo, s.action_hys_s, s.action_serve_thr)
     return touches, rallies_from_touches(touches, d["meta"]["fps"], d["points"])

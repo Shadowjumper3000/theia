@@ -1,35 +1,35 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Theia</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
 <link rel="stylesheet" href="/static/common.css"></head><body>
-<nav id="nav"><a data-v="lib" class="on">Matches</a><a data-v="ana">Analytics</a><a data-v="pla">Players</a><a data-v="lab">Label</a><a data-v="shr">Shares</a><span class="sp"></span>
- <a id="stat" onclick="drawer()"></a><button onclick="$('#add').classList.toggle('hidden')">+ Add videos</button><button onclick="postj('/logout').then(()=>location='/login')">Sign out</button></nav>
+<nav id="nav"><span class="brand">Theia</span><div class="tabs"><button data-v="lib" class="on">Matches</button><button data-v="ana">Analytics</button><button data-v="pla">Players</button><button data-v="lab">Label</button><button data-v="shr">Shares</button></div><span class="sp"></span>
+ <button onclick="cmdOpen()" aria-label="Search and commands">Search<kbd>Ctrl K</kbd></button><button id="stat" class="hidden" onclick="drawer()"></button><button class="go" onclick="$('#add').classList.toggle('hidden')">Add videos</button><button onclick="postj('/logout').then(()=>location='/login')">Sign out</button></nav>
 <div id="add" class="panel hidden"><h2>Add videos</h2><div class="in">
- <div class="row"><input type="file" id="file" accept="video/*" multiple></div>
- <div class="row"><input id="tag" placeholder="Match, e.g. DUWO08 vs WSV (optional)" style="flex:1"><select id="role"><option value="game">game</option><option value="training">training</option></select></div>
- <div class="row"><button class="go" onclick="upload()">Upload</button><span id="up" class="mut"></span></div>
- <div class="row"><input id="url" placeholder="or a Google Photos / video link" style="flex:1"><button onclick="addLink()">Fetch</button></div>
+ <div class="row"><input aria-label="Video files" type="file" id="file" accept="video/*" multiple></div>
+ <div class="row ends"><label class="f grow">Match (optional)<input id="tag" placeholder="DUWO08 vs WSV"></label><label class="f">Kind<select id="role"><option value="game">Game</option><option value="training">Training</option></select></label></div>
+ <div class="row"><button class="go" onclick="upload()">Upload videos</button><span id="up" class="mut"></span></div>
+ <div class="row ends"><label class="f grow">Or a Google Photos or video link<input id="url" type="url"></label><button onclick="addLink()">Fetch video</button></div>
 </div></div>
 <main>
 <section id="lib">
- <input id="q" placeholder="Search matches" style="width:100%;max-width:340px;margin-bottom:12px" oninput="q=this.value.toLowerCase();renderMatches();refresh()">
- <label class="mut" style="display:block;margin:-4px 0 10px"><input type="checkbox" onchange="editMode=this.checked;renderMatches()"> Edit mode (winner, range, run, untag)</label>
- <div id="matches"></div>
+ <div class="row" style="margin:0 0 16px;gap:16px"><input id="q" type="search" aria-label="Search matches" placeholder="Search matches" style="width:100%;max-width:340px" oninput="q=this.value.toLowerCase();renderMatches();refresh()">
+ <label class="mut"><input type="checkbox" onchange="editMode=this.checked;renderMatches()"> Edit mode (winner, range, run, untag)</label></div>
+ <div id="matches"><div class="skel" role="status" aria-label="Loading matches"><i></i><i></i><i></i></div></div>
  <div id="untagged"></div>
 </section>
 
 <section id="ana" class="hidden">
- <select id="asel" onchange="loadAna()" style="margin-bottom:12px"></select>
+ <select id="asel" aria-label="Match" onchange="loadAna()" style="margin-bottom:16px;max-width:100%"></select>
  <div id="anabody"></div>
 </section>
 
 <section id="pla" class="hidden"><div id="plabody"></div></section>
 
 <section id="shr" class="hidden">
- <div class="panel"><h2>Share links</h2><div class="in"><div id="shlist" class="mut">loading</div><p class="mut" style="margin:6px 0 0">A link is shown once when created; only its hash is stored, so a lost link cannot be recovered, only withdrawn and replaced.</p></div></div>
+ <div class="panel"><h2>Share links</h2><div class="in"><div id="shlist"><div class="skel" role="status" aria-label="Loading share links"><i></i><i></i><i></i></div></div><p class="mut" style="margin:6px 0 0">A link is shown once when created; only its hash is stored, so a lost link cannot be recovered, only withdrawn and replaced.</p></div></div>
  <div class="panel"><h2>People</h2><div class="in"><div id="ulist"></div>
-  <div class="row"><input id="un" placeholder="Name"><select id="ur"><option value="player">player</option><option value="coach">coach</option><option value="admin">admin</option></select><select id="up"></select><button class="go" onclick="addUser()">Create login link</button></div>
+  <div class="row ends"><label class="f">Name<input id="un"></label><label class="f">Role<select id="ur"><option value="player">Player</option><option value="coach">Coach</option><option value="admin">Admin</option></select></label><label class="f">Linked player<select id="upl"></select></label><button class="go" onclick="addUser()">Create login link</button></div>
   <div id="uout"></div></div></div>
 </section>
 
@@ -39,26 +39,29 @@
   <div id="stage"><video id="lv" muted playsinline controls></video><canvas id="ov"></canvas>
    <div id="pad"><table id="keys"></table></div></div>
   <div id="lbelief" style="margin-top:8px"></div>
-  <div class="row"><button onclick="labUndo()">Undo</button><button onclick="labSkip()">Skip</button><button class="go" onclick="train()">Train and predict all videos</button></div>
+  <div class="row"><button onclick="labUndo()">Undo<kbd>Backspace</kbd></button><button onclick="cur&&!cur.done&&!cur.preparing&&playLoop()">Replay<kbd>Space</kbd></button><button onclick="labSkip()">Skip</button><button class="go" onclick="train()">Train and predict all videos</button></div>
   <p class="mut" style="margin:6px 0 0">Press the key shown on a button (the outlined one is the model's guess). Space replays, backspace undoes.
   Candidates are ordered by flagged rallies first, then where the image model and the ball-path model disagree, then by how unsure the model is.</p>
  </div></div>
 </section>
 </main>
+<dialog id="cmd" aria-label="Command menu"><input id="cmdq" role="combobox" aria-expanded="true" aria-controls="cmdl" aria-label="Command or match" placeholder="Go to a view, match or action" autocomplete="off"><div id="cmdl" role="listbox"></div></dialog>
 <div id="drawer" class="hidden"><table id="jobt"></table><pre id="joblog" class="hidden"></pre></div>
 <script src="/static/common.js"></script><script>
 let rallies={},sets=[],view='lib',cur=null,logJob=null,matches=[],q='',prevRun=0,skipped=[],lastLab=null,ball=null;
-document.querySelectorAll('nav a[data-v]').forEach(a=>a.onclick=()=>show(a.dataset.v));
+document.querySelectorAll('nav [data-v]').forEach(a=>a.onclick=()=>show(a.dataset.v));
 document.addEventListener('play',e=>document.querySelectorAll('video').forEach(v=>{if(v!==e.target)v.pause()}),true);
-function show(v){document.querySelectorAll('video').forEach(v=>v.pause());view=v;$('main').classList.toggle('wide',v=='lab');document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('hidden',s.id!=v));
- document.querySelectorAll('nav a[data-v]').forEach(a=>a.classList.toggle('on',a.dataset.v==v));
+function show(v,pop){document.querySelectorAll('video').forEach(v=>v.pause());view=v;if(!pop&&location.hash!='#'+v)history.pushState(null,'','#'+v);
+ const swap=()=>{$('main').classList.toggle('wide',v=='lab');document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('hidden',s.id!=v));
+ document.querySelectorAll('nav [data-v]').forEach(a=>a.classList.toggle('on',a.dataset.v==v))};
+ if(document.startViewTransition&&!matchMedia('(prefers-reduced-motion:reduce)').matches)document.startViewTransition(swap);else swap();
  if(v=='lib')loadMatches();if(v=='ana')anaInit();if(v=='lab')labNext();if(v=='pla')loadPlayers();if(v=='shr')loadShares()}
 const T=(m,k)=>k=='A'||k=='B'?m.teams[k]:k;
 const pct=(x,y)=>y?Math.round(100*x/y)+'%':'-';
 
 async function refresh(){sets=await api('/sets');renderUntagged()}
 function status(s){return (s.analysed?'analysed':s.candidates?'candidates found':'new')+', '+s.labels+' labels'}
-function rangeCells(s){return `<input id="a_${s.id}" size="4" value="${s.start&&s.fps?Math.round(s.start/s.fps):''}"> to <input id="b_${s.id}" size="4" value="${s.end&&s.fps&&s.end<1e9?Math.round(s.end/s.fps):''}">`}
+function rangeCells(s){return `<input aria-label="Start second" id="a_${s.id}" size="4" value="${s.start&&s.fps?Math.round(s.start/s.fps):''}"> to <input aria-label="End second" id="b_${s.id}" size="4" value="${s.end&&s.fps&&s.end<1e9?Math.round(s.end/s.fps):''}">`}
 function renderUntagged(){const u=sets.filter(s=>!s.match_title&&(!q||s.label.toLowerCase().includes(q)));const el=$('#untagged');
  if(uvOpen||document.activeElement&&el.contains(document.activeElement))return;
  el.innerHTML=u.length?`<div class="panel warn"><h2>Untagged videos</h2><div class="in"><table><tr><th>Video</th><th>Status</th><th></th></tr>${u.map(s=>`<tr>
@@ -69,12 +72,12 @@ function watchUntagged(sid){const b=$('#uv');if(uvOpen==sid){b.innerHTML='';uvOp
  b.innerHTML=`<div class="row"><b>${esc(s.label)}</b><button onclick="watchUntagged('${sid}')">Close</button></div><video controls autoplay playsinline src="/api/sets/${sid}/video" onerror="this.outerHTML='<p class=bad>The preview of this video is not ready yet (it is built in the background).</p>'"></video>`}
 async function run(id){const a=parseFloat($('#a_'+id)?.value),b=parseFloat($('#b_'+id)?.value);
  try{await api(`/sets/${id}/run`,{method:'POST',body:JSON.stringify({start_s:isNaN(a)?null:a,end_s:isNaN(b)?null:b,render:true})});drawer(true)}catch(e){fail(e)}}
-function tagDlg(sid){let d=$('#tgdlg');if(!d){d=document.createElement('div');d.id='tgdlg';d.className='panel';
- d.style.cssText='position:fixed;left:50%;top:80px;transform:translateX(-50%);z-index:9;width:min(420px,calc(100% - 32px));box-shadow:0 6px 24px #000a';document.body.appendChild(d)}
+function tagDlg(sid){let d=$('#tgdlg');if(!d){d=document.createElement('div');d.id='tgdlg';d.className='panel dlg';d.setAttribute('role','dialog');
+ document.body.appendChild(d)}
  d.hidden=false;const s=sets.find(x=>x.id==sid);
- d.innerHTML=`<h2>Add ${esc(s.label)} to a match</h2><div class="in"><div class="row"><select id="tg_m" style="flex:1" onchange="$('#tg_n').classList.toggle('hidden',this.value!=='')">${matches.map(m=>`<option value="${esc(m.title)}">${esc(m.name)}</option>`).join('')}<option value="">New match...</option></select></div>
-  <div class="row"><input id="tg_n" class="${matches.length?'hidden':''}" placeholder="e.g. DUWO08 vs TSC Wellingsbuettel" style="flex:1"></div>
-  <div class="row"><button class="go" id="tg_go">Add</button><button onclick="$('#tgdlg').hidden=true">Cancel</button></div></div>`;
+ d.innerHTML=`<h2>Add ${esc(s.label)} to a match</h2><div class="in"><div class="row"><select id="tg_m" aria-label="Match" style="flex:1" onchange="$('#tg_n').classList.toggle('hidden',this.value!=='')">${matches.map(m=>`<option value="${esc(m.title)}">${esc(m.name)}</option>`).join('')}<option value="">New match...</option></select></div>
+  <div class="row"><input id="tg_n" aria-label="New match name" class="${matches.length?'hidden':''}" placeholder="e.g. DUWO08 vs TSC Wellingsbuettel" style="flex:1"></div>
+  <div class="row"><button class="go" id="tg_go">Add to match</button><button onclick="$('#tgdlg').hidden=true">Cancel</button></div></div>`;
  if(!matches.length)$('#tg_m').value='';
  $('#tg_go').onclick=async()=>{const t=($('#tg_m').value||$('#tg_n').value).trim();if(!t)return;try{await put(`/sets/${sid}/match`,{title:t});$('#tgdlg').hidden=true;loadMatches();refresh()}catch(e){fail(e)}}}
 async function addLink(){try{await api('/link',{method:'POST',body:JSON.stringify({url:$('#url').value,role:$('#role').value})});$('#add').classList.add('hidden');drawer(true)}catch(e){fail(e)}}
@@ -91,30 +94,30 @@ function renderMatches(){const list=matches.filter(m=>!q||(m.name+' '+m.teams.A+
  const open=new Set([...document.querySelectorAll('#matches details.match[open]')].map(d=>d.dataset.id));
  $('#matches').innerHTML=list.length?`<div class="panel"><h2>Matches</h2>${list.map(m=>`<details class="match" data-id="${m.id}" ${open.has(m.id)?'open':''} ontoggle="if(this.open)openMatch('${m.id}')">
   <summary>${matchSummary(m)}</summary>
-  <div id="mb_${m.id}"></div></details>`).join('')}</div>`:'<p class="mut">No matches yet. Add videos with a match name, or tag the untagged ones.</p>';
+  <div id="mb_${m.id}"></div></details>`).join('')}</div>`:q?'<p class="mut">No match fits this search.</p>':'<div class="panel empty"><p>No matches yet. Add videos with a match name, or add untagged videos to a match.</p><button class="go" onclick="$(\'#add\').classList.remove(\'hidden\');scrollTo(0,0)">Add videos</button></div>';
  list.forEach(m=>{if(open.has(m.id))openMatch(m.id)})}
 let editMode=false;
-function matchSummary(m){return `<b>${m.name}</b>, ${m.games_decided?`${m.teams.A} ${m.games_A} : ${m.games_B} ${m.teams.B}`:'result not entered'}
-   <span class="mut">(analysis counted ${m.score_A} - ${m.score_B})</span>${m.to_review||m.rallies_to_review?` <span class="bad">${[m.to_review?m.to_review+' sets':'',m.rallies_to_review?m.rallies_to_review+' rallies':''].filter(Boolean).join(', ')} to review</span>`:''}`}
+function matchSummary(m){return `<b>${m.name}</b><span class="sum2">${m.games_decided?`${m.teams.A} ${m.games_A} : ${m.games_B} ${m.teams.B}`:'result not entered'}
+   <span class="mut">(analysis counted ${m.score_A} - ${m.score_B})</span>${m.to_review||m.rallies_to_review?` <span class="bad">${[m.to_review?m.to_review+' sets':'',m.rallies_to_review?m.rallies_to_review+' rallies':''].filter(Boolean).join(', ')} to review</span>`:''}</span>`}
 function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b.dataset.done)return;b.dataset.done=1;
  const chk=v=>(v.after_end?`<span class="bad">${v.after_end} rallies after the set's last point</span> `:'')+(v.review?`<span class="bad">${v.review}</span>`:v.actual&&v.counted&&v.actual!=v.counted?`<span class="bad">analysis says ${T(m,v.counted)}</span>`:'');
  const setRow=v=>`<details class="set" data-sid="${v.id}" ontoggle="if(this.open)openSet('${id}','${v.id}')"><summary><b>${v.label.split(' - ').pop()}</b> &nbsp;
    ${v.actual?T(m,v.actual):v.counted?T(m,v.counted)+' <span class="mut">(analysis)</span>':'winner ?'} &nbsp;
    ${v.sheet?`<b>${v.sheet[0]} - ${v.sheet[1]}</b>${v.analysed?` <span class="mut">analysis ${v.score_A} - ${v.score_B}</span>`:''}`:v.analysed?v.score_A+' - '+v.score_B:'not analysed'} &nbsp; ${chk(v)}${v.flags?` <span class="flag">&#9679; ${v.flags}</span>`:''}</summary><div class="sb" id="sb_${id}_${v.id}"></div></details>`;
  b.innerHTML=`<div id="ss_${id}"></div>
-  <p style="margin:8px 0 4px;font-size:17px"><b>${m.teams.A} ${m.games_decided?m.games_A+' : '+m.games_B:'vs'} ${m.teams.B}</b> <span class="mut">${m.videos.filter(v=>v.sheet).map(v=>v.sheet[0]+'-'+v.sheet[1]).join(', ')}</span></p>
-  <div class="row"><button onclick="toggleMatchVideo('${id}')">Watch full match</button><button onclick="hlOpen('${id}')">Highlights (${m.clips.length})</button><button onclick="reelOpen('${id}')" ${m.reel?'':'disabled'}>Highlight reel</button>
-   <button class="go" onclick="shareDlg({kind:'match',match:'${id}'},'this match')">Share match</button><button onclick="post('/sets/${m.first_set}/reel')">${m.reel?'New reel':'Make reel'}</button>${editMode?`<button onclick="post('/sets/${m.first_set}/clips')">Re-cut highlights</button>`:''}</div>
+  <h3>${m.teams.A} ${m.games_decided?m.games_A+' : '+m.games_B:'vs'} ${m.teams.B}</h3><p class="mut" style="margin:0">${m.videos.filter(v=>v.sheet).map(v=>v.sheet[0]+'-'+v.sheet[1]).join(', ')}</p>
+  <div class="row"><button class="go" onclick="toggleMatchVideo('${id}')">Watch full match</button><button onclick="hlOpen('${id}')">Highlights (${m.clips.length})</button><button onclick="reelOpen('${id}')" ${m.reel?'':'disabled'}>Highlight reel</button>
+   <button onclick="shareDlg({kind:'match',match:'${id}'},'this match')">Share match</button><button onclick="post('/sets/${m.first_set}/reel')">${m.reel?'New reel':'Make reel'}</button>${editMode?`<button onclick="post('/sets/${m.first_set}/clips')">Re-cut highlights</button>`:''}</div>
   <div id="fp_${id}"></div><div id="hl_${id}"></div><div id="hr_${id}"></div>
   <div style="margin-top:10px">${m.videos.map(setRow).join('')}</div>`;
  sheetPanel(id);loadRallies(id)}
 async function openSet(mid,sid){const m=matches.find(x=>x.id==mid),v=m.videos.find(x=>x.id==sid),b=$(`#sb_${mid}_${sid}`);if(b.dataset.done)return;b.dataset.done=1;
  const opt=k=>`<option value="${k}"${v.actual==k?' selected':''}>${m.teams[k]}</option>`,st=sets.find(s=>s.id==sid)||{};
  b.innerHTML=`<div class="row"><button onclick="toggleSet('${mid}','${sid}')">Watch this set</button>${editMode?`Won by <select onchange="put('/sets/${sid}/winner',{winner:this.value}).then(loadMatches)"><option value="">?</option>${opt('A')}${opt('B')}</select>
-   Range (s) ${rangeCells(st)} <button onclick="run('${sid}')">Run</button> <a href="/api/sets/${sid}/xlsx" style="color:var(--acc)">xlsx</a>
-   <button title="Remove from this match" onclick="put('/sets/${sid}/match',{title:''}).then(()=>{loadMatches();refresh()})">Untag</button>`:''}</div>
+   Range in seconds ${rangeCells(st)} <button onclick="run('${sid}')">Run analysis</button> <a href="/api/sets/${sid}/xlsx" >Download xlsx</a>
+   <button title="Remove from this match" onclick="untag('${mid}','${sid}')">Untag</button>`:''}</div>
   <div id="fs_${mid}_${sid}"></div><div id="lk_${mid}_${sid}"></div>
-  <div class="row"><b>Rallies</b><input placeholder="Filter" oninput="filterRallies('${mid}','${sid}',this.value.toLowerCase())"></div><div id="rl_${mid}_${sid}" class="mut">loading</div>`;
+  <div class="row"><b>Rallies</b><input type="search" aria-label="Filter rallies" placeholder="Filter rallies" oninput="filterRallies('${mid}','${sid}',this.value.toLowerCase())"></div><div id="rl_${mid}_${sid}">${skel(6,'Loading rallies')}</div>`;
  if(!rallies[mid])await loadRallies(mid);else renderRl(mid,sid);lookLater(mid,sid)}
 async function lookLater(mid,sid){let d;try{d=await api(`/matches/${mid}/scoresheet`)}catch(e){return}const c=d.compare.sets.find(x=>x.set==sid),m=matches.find(x=>x.id==mid),tn=k=>T(m,k);if(!c||!c.look.length)return;
  $(`#lk_${mid}_${sid}`).innerHTML=`<details class="panel warn" style="margin:8px 0"><summary><b>To look at later</b> <span class="mut">${c.look.length} against the scoresheet</span></summary><div class="in"><table>${c.look.map(x=>`<tr><td>${x.kind=='missing'?`Sheet point ${x.point} (${x.score[0]}-${x.score[1]}): ${tn(x.serve)} served, ${tn(x.win)} won. No rally was detected between ${fmt(x.from_s)} and ${x.to_s?fmt(x.to_s):'the end'}.`:x.kind=='extra'?`Rally ${x.rally} at ${fmt(x.from_s)} is not on the sheet.`:`Rally ${x.rally} at ${fmt(x.from_s)} does not agree with sheet point ${x.point} (${tn(x.serve)} served, ${tn(x.win)} won).`}</td><td><button onclick="watchSet('${mid}','${sid}',${Math.max(0,x.from_s-8)})">Watch</button></td></tr>`).join('')}</table></div></details>`}
@@ -123,7 +126,9 @@ function renderRl(mid,sid){const el=$(`#rl_${mid}_${sid}`),m=matches.find(x=>x.i
  el.className='';el.innerHTML=rs.length?rs.map(r=>rallyHtml(m,r)).join(''):'<p class="mut">No analysed rallies yet.</p>';
  el.querySelectorAll('details.rally').forEach(d=>{if(open.has(d.dataset.n))d.open=true})}
 function filterRallies(mid,sid,t){document.querySelectorAll(`#rl_${mid}_${sid}>details`).forEach(d=>d.style.display=d.dataset.text.includes(t)?'':'none')}
-async function fixRally(mid,n,patch){try{await put(`/matches/${mid}/rally/${n}/fix`,patch);await loadRallies(mid);loadMatchesQuiet()}catch(e){fail(e)}}
+async function fixRally(mid,n,patch){const r=rallyOf(mid,n),el=$(`#ep_${mid}_${n}`);
+ if(r&&el&&('winner' in patch||'serving_team' in patch||'ignore' in patch)){Object.assign(r,patch);el.innerHTML=edPad(matches.find(x=>x.id==mid),r)}
+ try{await put(`/matches/${mid}/rally/${n}/fix`,patch);await loadRallies(mid);loadMatchesQuiet()}catch(e){await loadRallies(mid).catch(()=>{});toast('Not saved: '+(e.message||e))}}
 async function loadMatchesQuiet(){matches=await api('/matches');
  matches.forEach(m=>{const s=document.querySelector(`#matches details.match[data-id="${m.id}"]>summary`);if(s)s.innerHTML=matchSummary(m)})}
 function closeSlots(mid,keep){['fp','hl','hr'].forEach(k=>{if(k!=keep&&$(`#${k}_${mid}`))$(`#${k}_${mid}`).innerHTML=''});document.querySelectorAll(`[id^="fs_${mid}_"]`).forEach(e=>e.innerHTML='')}
@@ -140,6 +145,8 @@ function hlRender(mid){const b=$('#hl_'+mid),d=hlData[mid],sel=hlSel[mid],m=matc
   Type <select onchange="hlSel['${mid}'].t=this.value;hlRender('${mid}')"><option value="">all</option>${types.map(t=>`<option${sel.t==t?' selected':''}>${t}</option>`).join('')}</select><button onclick="$('#hl_${mid}').innerHTML=''">Close</button></div>
   ${vis.length?vis.map(c=>`<div class="mut">Rally ${c.rally}, ${c.type}${c.players.length?', '+c.players.map(p=>'#'+p.number+(p.name?' '+esc(p.name):'')).join(', '):''} <button onclick="shareDlg({kind:'clip',match:'${mid}',name:'${c.file}'},'this clip')">Share</button></div>
    <video controls preload="none" src="/api/matches/${mid}/clips/${c.file}"></video>`).join(''):'<p class="mut">No highlight matches this filter.</p>'}</div></div>`}
+async function untag(mid,sid){const title=matches.find(x=>x.id==mid).title,set=t=>put(`/sets/${sid}/match`,{title:t}).then(()=>{loadMatches();refresh()});
+ try{await set('');toast('Video removed from the match',()=>set(title))}catch(e){fail(e)}}
 async function post(p){try{await api(p,{method:'POST'});drawer(true)}catch(e){fail(e)}}
 function rallyHtml(m,r){const part=m.videos.find(v=>v.id==r.set).label.split(' - ').pop();
  const text=`rally ${r.n} ${part} ${T(m,r.winner)||''} ${m.teams.A} ${m.teams.B} ${r.flag?'review':''}`.toLowerCase();
@@ -147,7 +154,7 @@ function rallyHtml(m,r){const part=m.videos.find(v=>v.id==r.set).label.split(' -
   ${r.winner?'point '+T(m,r.winner):'undecided'} <span class="mut">(${r.score_A} - ${r.score_B})</span>${r.flag?` <span class="flag" title="${esc(r.flag_why)}">&#9679; review</span>`:''}</summary>
   <div class="ed"></div><div class="row"><button onclick="watchSet('${m.id}','${r.set}',${Math.max(0,r.start_s-6)})">Watch in the full set</button></div></details>`}
 function pbp(m,r){const tn=k=>T(m,k)||'';
- return `<h4 style="margin:8px 0 2px;color:var(--mut);font-size:13px">Play by play</h4><ol style="margin:0 0 4px;padding-left:22px">${r.touch_list.filter(t=>!t.removed).map(t=>`<li>${fmt(t.time_s)} <b>${esc(t.action)}</b>, ${tn(t.team)}${t.number?` #${t.number}${t.player?' '+esc(t.player):''}`:''}${t.added?' <span class="mut">(added by hand)</span>':''}${t.flag?' <span class="bad">models disagree</span>':''}</li>`).join('')||'<li class="mut">no touches detected</li>'}</ol>
+ return `<h4>Play by play</h4><ol style="margin:0 0 4px;padding-left:22px">${r.touch_list.filter(t=>!t.removed).map(t=>`<li>${fmt(t.time_s)} <b>${esc(t.action)}</b>, ${tn(t.team)}${t.number?` #${t.number}${t.player?' '+esc(t.player):''}`:''}${t.added?' <span class="mut">(added by hand)</span>':''}${t.flag?' <span class="bad">models disagree</span>':''}</li>`).join('')||'<li class="mut">no touches detected</li>'}</ol>
   <p style="margin:0">${tn(r.serving_team)} served, ${r.winner?'point '+tn(r.winner)+' ('+r.score_A+' - '+r.score_B+')':'point undecided'}. <span class="mut">${r.end}</span></p>`}
 let edActive=null;
 const rallyOf=(mid,n)=>(rallies[mid]||[]).find(x=>x.n==n);
@@ -162,7 +169,7 @@ function edPad(m,r){const mid=m.id,sh=r.sheet_info,tn=k=>T(m,k),on=c=>c?' class=
   <h4>Label the touch at the playhead (pauses the video)</h4>
   <table><tr><th></th><th>${tn('A')}</th><th>${tn('B')}</th></tr>${ACTS.map(([a,n,k,f])=>`<tr><td>${n}</td><td><button onclick="edLabel('${mid}',${r.n},'${a}','A')"><b>${k}</b></button></td><td><button onclick="edLabel('${mid}',${r.n},'${a}','B')"><b>${f}</b></button></td></tr>`).join('')}
    <tr><td colspan="3"><button onclick="edLabel('${mid}',${r.n},'no-touch',null)"><b>n</b> Not a touch here</button></td></tr></table>`}
-function edChips(m,r){return r.touch_list.map(t=>`<span class="chip${t.human?' h':''}${t.removed?' rm':''}" onclick="edSeek('${m.id}',${r.n},${t.time_s})" title="${t.added?'added by hand':t.human?'relabelled by hand':'detected'}">${fmt(t.time_s)} ${T(m,t.team)||''} ${t.action}
+function edChips(m,r){return r.touch_list.map(t=>`<span tabindex="0" role="button" onkeydown="if(event.key=='Enter')this.click()" class="chip${t.human?' h':''}${t.removed?' rm':''}" onclick="edSeek('${m.id}',${r.n},${t.time_s})" title="${t.added?'added by hand':t.human?'relabelled by hand':'detected'}">${fmt(t.time_s)} ${T(m,t.team)||''} ${t.action}
   <b onclick="event.stopPropagation();edDrop('${m.id}',${r.n},${t.frame},${t.human&&!t.added?'true':t.added?'true':'false'})" title="${t.human?'undo my label':'not a touch'}">${t.human?'↺':'✕'}</b></span>`).join('')||'<span class="mut">no touches detected</span>'}
 function rallyEd(d,mid,n){const b=d.querySelector('.ed');if(b.dataset.done){edActive={mid,n};return}b.dataset.done=1;edActive={mid,n};
  const m=matches.find(x=>x.id==mid),r=rallyOf(mid,n),id=`${mid}_${n}`;
@@ -177,7 +184,7 @@ async function edLabel(mid,n,label,team){const r=rallyOf(mid,n),v=$(`#ev_${mid}_
  const near=r.touch_list.filter(x=>Math.abs(x.time_s-t)<0.6).sort((a,b)=>Math.abs(a.time_s-t)-Math.abs(b.time_s-t))[0]; // on an existing touch: relabel it
  const frame=near?near.frame:Math.round(t*r.fps);
  try{await postj(`/sets/${r.set}/label`,{frame,label,team});if(r.flag)await put(`/matches/${mid}/rally/${n}/fix`,{reviewed:true});await edRefresh(mid,n);const c=$(`#ec_${mid}_${n}`);c.classList.remove('hidden');c.textContent=label=='no-touch'?'saved: not a touch':`saved: ${label}, ${T(matches.find(x=>x.id==mid),team)}`}catch(e){fail(e)}}
-async function edDrop(mid,n,frame,human){const r=rallyOf(mid,n);try{if(human)await api(`/sets/${r.set}/label/${frame}`,{method:'DELETE'});else await postj(`/sets/${r.set}/label`,{frame,label:'no-touch',team:null});await edRefresh(mid,n)}catch(e){fail(e)}}
+async function edDrop(mid,n,frame,human){const r=rallyOf(mid,n);try{if(human)await api(`/sets/${r.set}/label/${frame}`,{method:'DELETE'});else {await postj(`/sets/${r.set}/label`,{frame,label:'no-touch',team:null});toast('Touch removed',()=>api(`/sets/${r.set}/label/${frame}`,{method:'DELETE'}).then(()=>edRefresh(mid,n)))}await edRefresh(mid,n)}catch(e){fail(e)}}
 function toggleSet(mid,sid){const b=$(`#fs_${mid}_${sid}`);if(b.innerHTML){b.innerHTML='';return}watchSet(mid,sid,0)}
 function watchSet(mid,sid,t){const m=matches.find(x=>x.id==mid),v=m.videos.find(x=>x.id==sid),b=$(`#fs_${mid}_${sid}`);closeSlots(mid,'');
  b.innerHTML=`<div class="row"><b>${v.label.split(' - ').pop()}, full video</b><button onclick="$('#fs_${mid}_${sid}').innerHTML=''">Close</button></div>
@@ -186,13 +193,13 @@ function watchSet(mid,sid,t){const m=matches.find(x=>x.id==mid),v=m.videos.find(
 
 async function sheetPanel(id){const b=$('#ss_'+id);let d;try{d=await api(`/matches/${id}/scoresheet`)}catch(e){return}
  const sd=d.data||{roster:{A:[],B:[]},sets:[]},ros=t=>sd.roster[t].map(e=>e.number+' '+e.name).join('\n'),n=Math.max(d.sets.length,sd.sets.length);
- const cmp=d.compare.sets.length?`<table><tr><th>Set</th><th>Sheet points</th><th>Rallies counted</th><th>Agree</th><th>Wrong winner</th><th>Missed</th><th>Extra</th></tr>${d.compare.sets.map(c=>`<tr><td>${esc(d.sets[d.compare.sets.indexOf(c)]||c.set)}</td><td>${c.sheet_points}</td><td>${c.rallies}</td><td>${Math.round(c.agree*100)}%</td><td>${c.mismatch}</td><td>${c.missing}</td><td>${c.extra}</td></tr>`).join('')}</table>`:'';
+ const cmp=d.compare.sets.length?`<table class="num"><tr><th>Set</th><th>Sheet points</th><th>Rallies counted</th><th>Agree</th><th>Wrong winner</th><th>Missed</th><th>Extra</th></tr>${d.compare.sets.map(c=>`<tr><td>${esc(d.sets[d.compare.sets.indexOf(c)]||c.set)}</td><td>${c.sheet_points}</td><td>${c.rallies}</td><td>${Math.round(c.agree*100)}%</td><td>${c.mismatch}</td><td>${c.missing}</td><td>${c.extra}</td></tr>`).join('')}</table>`:'';
  b.innerHTML=`<details class="panel" style="margin:8px 0"><summary><b>Scoresheet</b> ${d.file?(d.data?'<span class="ok">entered</span>':'<span class="bad">uploaded, not entered</span>'):'<span class="mut">none</span>'}</summary><div class="in">
-  <div class="row"><input type="file" id="sf_${id}" accept="image/*,.pdf"><button onclick="sheetUp('${id}')">Upload</button>${d.file?`<a style="color:var(--acc)" target="_blank" href="/api/matches/${id}/scoresheet/file">open sheet</a>${d.data?`<button onclick="sheetFix('${id}')">Apply sheet to rallies</button>`:''}${/\.pdf$/.test(d.file)?`<button class="go" onclick="sheetRead('${id}')">Read the PDF</button>`:`<button onclick="sheetOcr('${id}')">Read text (draft)</button>`}`:''}</div>
+  <div class="row"><input aria-label="Scoresheet file" type="file" id="sf_${id}" accept="image/*,.pdf"><button onclick="sheetUp('${id}')">Upload sheet</button>${d.file?`<a target="_blank" href="/api/matches/${id}/scoresheet/file">Open sheet</a>${d.data?`<button onclick="sheetFix('${id}')">Apply sheet to rallies</button>`:''}${/\.pdf$/.test(d.file)?`<button class="go" onclick="sheetRead('${id}')">Read the PDF</button>`:`<button onclick="sheetOcr('${id}')">Read text (draft)</button>`}`:''}</div>
   <pre id="so_${id}" class="hidden"></pre>
   <p class="mut">Team A is ours (near camera). One line per player: number, then name.</p>
-  <div class="row" style="align-items:flex-start"><textarea id="ra_${id}" rows="8" placeholder="7 Anna">${esc(ros('A'))}</textarea><textarea id="rb_${id}" rows="8" placeholder="12 Opponent">${esc(ros('B'))}</textarea></div>
-  <table><tr><th>Set</th><th>A</th><th>B</th></tr>${Array.from({length:Math.max(n,1)},(_,i)=>{const s=sd.sets[i]||{};return`<tr><td>${i+1}</td><td><input size="3" id="sa_${id}_${i}" value="${s.score_A??''}"></td><td><input size="3" id="sb_${id}_${i}" value="${s.score_B??''}"></td></tr>`}).join('')}</table>
+  <div class="row top"><label class="f grow">Team A players<textarea id="ra_${id}" rows="8" placeholder="7 Anna">${esc(ros('A'))}</textarea></label><label class="f grow">Team B players<textarea id="rb_${id}" rows="8" placeholder="12 Opponent">${esc(ros('B'))}</textarea></label></div>
+  <table><tr><th>Set</th><th>A</th><th>B</th></tr>${Array.from({length:Math.max(n,1)},(_,i)=>{const s=sd.sets[i]||{};return`<tr><td>${i+1}</td><td><input aria-label="Team A score, set ${i+1}" inputmode="numeric" size="3" id="sa_${id}_${i}" value="${s.score_A??''}"></td><td><input aria-label="Team B score, set ${i+1}" inputmode="numeric" size="3" id="sb_${id}_${i}" value="${s.score_B??''}"></td></tr>`}).join('')}</table>
   <div class="row"><button class="go" onclick="sheetSave('${id}',${Math.max(n,1)})">Save sheet</button><span id="sm_${id}" class="mut"></span></div>${cmp}</div></details>`}
 async function sheetUp(id){const f=$('#sf_'+id).files[0];if(!f)return;try{await api(`/matches/${id}/scoresheet?name=${encodeURIComponent(f.name)}`,{method:'PUT',body:f});sheetPanel(id);if(/\.pdf$/i.test(f.name))sheetRead(id)}catch(e){fail(e)}}
 async function sheetRead(id){try{const r=await api(`/matches/${id}/scoresheet/read`,{method:'POST'});sheetPanel(id);loadMatches();alert('Read: '+r.teams.A+' vs '+r.teams.B+(r.warnings.length?'\n'+r.warnings.join('\n'):''))}catch(e){fail(e)}}
@@ -204,64 +211,69 @@ async function sheetSave(id,n){try{const sets=[];for(let i=0;i<n;i++)sets.push({
  $('#sm_'+id).textContent=r.warnings.length?r.warnings.join('; '):'saved';loadMatches()}catch(e){fail(e)}}
 let plist=[];
 const POSORD=['IV','III','II','V','VI','I','Libero','Substitute'];
-async function loadPlayers(){plist=await api('/players');renderPlayers();
+async function loadPlayers(){if(!plist.length)$('#plabody').innerHTML=skel(6,'Loading players');plist=await api('/players');renderPlayers();
  if(!$('#pp').innerHTML)$('#pp').innerHTML=''}
 function renderPlayers(){const q=($('#pq')?.value||'').toLowerCase(),open=new Set([...document.querySelectorAll('#pteams details[open]')].map(d=>d.dataset.t));
  const vis=plist.filter(p=>!q||p.name.toLowerCase().includes(q)||p.numbers.some(n=>('#'+n.number)==q||String(n.number)==q)),teams={};
  vis.forEach(p=>(teams[p.team]=teams[p.team]||[]).push(p));
- $('#plabody').innerHTML=`<div class="panel"><h2>Players</h2><div class="in"><div class="row"><input id="pq" placeholder="Search name or number" value="${esc($('#pq')?.value||'')}" oninput="renderPlayers();$('#pq').focus();$('#pq').setSelectionRange(99,99)" style="flex:1;max-width:320px">
-  <input id="pn" placeholder="Add a player"><button onclick="postj('/players',{name:$('#pn').value}).then(loadPlayers).catch(fail)">Add</button></div>
+ $('#plabody').innerHTML=`<div class="panel"><h2>Players</h2><div class="in"><div class="row"><input id="pq" type="search" aria-label="Search name or number" placeholder="Search name or number" size="24" value="${esc($('#pq')?.value||'')}" oninput="renderPlayers();$('#pq').focus();$('#pq').setSelectionRange(99,99)" style="flex:1 1 12em;max-width:320px">
+  <input id="pn" aria-label="New player name" placeholder="New player name"><button onclick="postj('/players',{name:$('#pn').value}).then(loadPlayers).catch(fail)">Add player</button></div>
   <div id="pteams">${Object.keys(teams).length?Object.entries(teams).map(([t,ps])=>`<details data-t="${esc(t)}" ${open.has(t)||q?'open':''}><summary><b>${esc(t)}</b> <span class="mut">${ps.length} players</span></summary>
    ${POSORD.filter(c=>ps.some(p=>p.position==c)).map(c=>`<div class="mut" style="margin:8px 0 2px">${c=='Libero'||c=='Substitute'?c:({I:'back right',II:'front right',III:'front middle',IV:'front left',V:'back left',VI:'back middle'})[c]+' ('+c+')'}</div>
     <table>${ps.filter(p=>p.position==c).map(p=>`<tr><td style="width:3em">${p.numbers.length?'#'+p.numbers[p.numbers.length-1].number:''}</td><td>${esc(p.name)}</td><td class="mut">${p.position_sets?'started there '+p.position_sets+' set'+(p.position_sets>1?'s':''):''}</td>
-     <td style="text-align:right"><button onclick="playerPage(${p.id})">Open</button></td></tr>`).join('')}</table>`).join('')}</details>`).join(''):'<p class="mut">No players found. Players come from a scoresheet roster (Matches, Scoresheet, Read the PDF).</p>'}</div></div></div><div id="pp">${$('#pp')?.innerHTML||''}</div>`}
-async function playerPage(id){const r=await api('/players/'+id),t=r.total;$('#pp').innerHTML=`<div class="panel"><h2>${esc(r.player.name)} <span class="mut">${esc(r.team)}, ${esc(r.position_label)}</span></h2><div class="in">${t.touches} touches, ${t.serves} serves, ${t.aces} aces, ${t.attacks} attacks, ${t.kills} kills, ${t.receptions} receptions, ${t.errors} errors.
+     <td class="end"><button onclick="playerPage(${p.id})">View stats</button></td></tr>`).join('')}</table>`).join('')}</details>`).join(''):'<p>No players found. Players come from a scoresheet roster: open a match, then Scoresheet, then Read the PDF.</p><button class="go" onclick="show(\'lib\')">Go to matches</button>'}</div></div></div><div id="pp">${$('#pp')?.innerHTML||''}</div>`}
+async function playerPage(id){const r=await api('/players/'+id),t=r.total;$('#pp').innerHTML=`<div class="panel"><h2>${esc(r.player.name)} <span class="mut">${esc(r.team)}, ${esc(r.position_label)}</span></h2><div class="in">${totals(t)}
  <div class="row"><button class="go" onclick="playerReel(${id})">${r.reel?'New highlight reel':'Make highlight reel'}</button><button onclick="shareDlg({kind:'player',player_id:${id}},'${esc(r.player.name)}')">Share results and clips</button></div>
  <p class="mut" style="margin:0">The reel uses only rallies ${esc(r.team)} won (checked against the scoresheet) that this player touched.</p>
  ${r.reel?`<video controls preload="none" src="/api/players/${id}/reel?${Date.now()}"></video>`:''}
- <table><tr><th>Match</th><th>#</th><th>Touches</th><th>Kills</th><th>Aces</th></tr>${r.matches.map(x=>`<tr><td>${esc(x.title)}</td><td>${x.number}</td><td>${x.stats?x.stats.touches:'-'}</td><td>${x.stats?x.stats.kills:'-'}</td><td>${x.stats?x.stats.aces:'-'}</td></tr>`).join('')}</table>
+ <table class="num"><tr><th>Match</th><th>#</th><th>Touches</th><th>Kills</th><th>Aces</th></tr>${r.matches.map(x=>`<tr><td>${esc(x.title)}</td><td>${x.number}</td><td>${x.stats?x.stats.touches:'-'}</td><td>${x.stats?x.stats.kills:'-'}</td><td>${x.stats?x.stats.aces:'-'}</td></tr>`).join('')}</table>
  ${r.clips.map(c=>`<div class="mut">Rally ${c.rally}, ${esc(c.actions.join(', '))}</div><video controls preload="none" src="/api/matches/${encodeURIComponent(c.match)}/clips/${encodeURIComponent(c.file)}"></video>`).join('')}</div></div>`;$('#pp').scrollIntoView({block:'nearest'})}
 async function playerReel(id){try{await api(`/players/${id}/reel`,{method:'POST'});drawer(true)}catch(e){fail(e)}}
 async function loadShares(){const [ss,us,ps]=await Promise.all([api('/shares'),api('/users'),api('/players')]);const now=Date.now()/1000;
- $('#shlist').innerHTML=ss.length?`<table><tr><th>What</th><th>Created</th><th>Expires</th><th>Views</th><th></th></tr>${ss.map(s=>{const t=JSON.parse(s.target),live=!s.revoked_at&&s.expires_at>now;return`<tr><td>${s.kind} ${esc(t.match||'')} ${t.n??''}${esc(t.name||'')}${s.locked?' (passcode)':''}</td><td>${new Date(s.created*1000).toLocaleString()}</td><td class="${live?'':'bad'}">${s.revoked_at?'withdrawn':new Date(s.expires_at*1000).toLocaleString()}</td><td>${s.views}${s.max_views?' of '+s.max_views:''}</td><td>${live?`<button onclick="api('/shares/${s.id}',{method:'DELETE'}).then(loadShares)">Withdraw</button>`:''}</td></tr>`}).join('')}</table>`:'No shares yet.';
- $('#ulist').innerHTML=`<table><tr><th>Name</th><th>Role</th><th>Player</th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.name)}</td><td>${u.role}</td><td>${esc(u.player||'')}</td><td><button onclick="relink(${u.id})">New login link</button> <button onclick="if(confirm('Remove ${esc(u.name)}?'))api('/users/${u.id}',{method:'DELETE'}).then(loadShares)">Remove</button></td></tr>`).join('')}</table>`;
- $('#up').innerHTML='<option value="">no player</option>'+ps.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}
-async function addUser(){try{const r=await postj('/users',{name:$('#un').value,role:$('#ur').value,player_id:+$('#up').value||null});showLink(r.login_url);loadShares()}catch(e){fail(e)}}
+ $('#shlist').innerHTML=ss.length?`<table><tr><th>What</th><th>Created</th><th>Expires</th><th>Views</th><th></th></tr>${ss.map(s=>{const t=JSON.parse(s.target),live=!s.revoked_at&&s.expires_at>now;return`<tr><td>${s.kind} ${esc(t.match||'')} ${t.n??''}${esc(t.name||'')}${s.locked?' (passcode)':''}</td><td>${new Date(s.created*1000).toLocaleString()}</td><td class="${live?'':'bad'}">${s.revoked_at?'withdrawn':new Date(s.expires_at*1000).toLocaleString()}</td><td>${s.views}${s.max_views?' of '+s.max_views:''}</td><td>${live?`<button onclick="api('/shares/${s.id}',{method:'DELETE'}).then(loadShares)">Withdraw link</button>`:''}</td></tr>`}).join('')}</table>`:'<p class="mut">No share links yet. Open a match and use Share match to create one.</p>';
+ $('#ulist').innerHTML=`<table><tr><th>Name</th><th>Role</th><th>Player</th><th></th><th></th></tr>${us.map(u=>`<tr><td>${esc(u.name)}</td><td>${u.role}</td><td>${esc(u.player||'')}</td><td><button onclick="relink(${u.id})">New login link</button></td><td class="end"><button class="bad" onclick="if(confirm('Remove ${esc(u.name)}?'))api('/users/${u.id}',{method:'DELETE'}).then(loadShares)">Remove person</button></td></tr>`).join('')}</table>`;
+ $('#upl').innerHTML='<option value="">No player</option>'+ps.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}
+async function addUser(){try{const r=await postj('/users',{name:$('#un').value,role:$('#ur').value,player_id:+$('#upl').value||null});showLink(r.login_url);loadShares()}catch(e){fail(e)}}
 async function relink(id){try{showLink((await postj(`/users/${id}/link`)).login_url)}catch(e){fail(e)}}
-function showLink(u){$('#uout').innerHTML=`<div class="row"><input readonly value="${esc(u)}" style="flex:1" onclick="this.select()"><span class="mut">one-time link, valid 7 days</span></div>`}
-async function anaInit(){if(!matches.length)await loadMatches();loadAna()}
+function showLink(u){$('#uout').innerHTML=`<div class="row"><input aria-label="Login link" readonly value="${esc(u)}" style="flex:1" onclick="this.select()"><span class="mut">one-time link, valid 7 days</span></div>`}
+async function anaInit(){if(!matches.length){$('#anabody').innerHTML=skel(8,'Loading analytics');await loadMatches()}loadAna()}
 async function loadAna(){const id=$('#asel').value;if(!id){$('#anabody').innerHTML='<p class="mut">No matches.</p>';return}
- const a=await api(`/matches/${id}/analytics`),t=a.teams,S=a.stats,A=S.A,B=S.B,sum=o=>Object.values(o).reduce((x,y)=>x+y,0);
+ if(anaCache[id])anaRender(anaCache[id]);else $('#anabody').innerHTML=skel(8,'Loading analytics');
+ let a;try{a=await api(`/matches/${id}/analytics`)}catch(e){if(anaCache[id])toast('Could not refresh analytics');else $('#anabody').innerHTML=`<p class="bad">${esc(e)}</p>`;return}
+ anaCache[id]=a;if($('#asel').value===id)anaRender(a)}
+const anaCache={};
+function anaRender(a){
+ const t=a.teams,S=a.stats,A=S.A,B=S.B,sum=o=>Object.values(o).reduce((x,y)=>x+y,0);
  const row=(l,x,y)=>`<tr><td>${l}</td><td>${x}</td><td>${y}</td></tr>`;
  const err=k=>[A.errors[k]||0,B.errors[k]||0];
  const mx=Math.max(1,...a.lead.map(Math.abs)),n=a.lead.length,pts=a.lead.map((v,i)=>`${(i/Math.max(1,n-1))*600},${60-(v/mx)*50}`).join(' ');
  $('#anabody').innerHTML=`<div class="panel"><h2>Match</h2><div class="in">${a.rallies} rallies, ${a.decided} decided, ${a.avg_touches} touches on average${a.longest?`, longest ${a.longest.touches} touches (rally ${a.longest.n})`:''}.</div></div>
-  <div class="panel"><h2>Serving</h2><div class="in"><table><tr><th></th><th>${t.A}</th><th>${t.B}</th></tr>
+  <div class="panel"><h2>Serving</h2><div class="in"><table class="num"><tr><th></th><th>${t.A}</th><th>${t.B}</th></tr>
    ${row('Serves',A.rallies_serving,B.rallies_serving)}${row('Points on own serve',A.points_serving+' ('+pct(A.points_serving,A.rallies_serving)+')',B.points_serving+' ('+pct(B.points_serving,B.rallies_serving)+')')}
    ${row('Serve errors (serve was the only touch)',A.serve_errors+' ('+pct(A.serve_errors,A.rallies_serving)+')',B.serve_errors+' ('+pct(B.serve_errors,B.rallies_serving)+')')}
    ${row('Aces and unreturned serves (2 touches or fewer)',A.quick_serve_points,B.quick_serve_points)}</table></div></div>
-  <div class="panel"><h2>Points and errors</h2><div class="in"><table><tr><th></th><th>${t.A}</th><th>${t.B}</th></tr>
+  <div class="panel"><h2>Points and errors</h2><div class="in"><table class="num"><tr><th></th><th>${t.A}</th><th>${t.B}</th></tr>
    ${row('Points',A.points,B.points)}${row('Side-out (point when receiving)',pct(A.points_receiving,A.rallies_receiving),pct(B.points_receiving,B.rallies_receiving))}
    ${row('Kills',A.kills,B.kills)}${row('Block points',A.block_points,B.block_points)}${row('Longest streak',A.longest_streak,B.longest_streak)}
    ${row('Errors: last touch of a lost rally',sum(A.errors),sum(B.errors))}
    ${['attack','reception','set','dig','block','free-ball'].map(k=>row('&nbsp;&nbsp;'+k,...err(k))).join('')}</table></div></div>
-  <div class="panel"><h2>Touches</h2><div class="in"><table><tr><th></th><th>${t.A}</th><th>${t.B}</th></tr>${['serve','reception','set','attack','block','dig','free-ball'].map(k=>row(k,A.actions[k]||0,B.actions[k]||0)).join('')}</table></div></div>
+  <div class="panel"><h2>Touches</h2><div class="in"><table class="num"><tr><th></th><th>${t.A}</th><th>${t.B}</th></tr>${['serve','reception','set','attack','block','dig','free-ball'].map(k=>row(k,A.actions[k]||0,B.actions[k]||0)).join('')}</table></div></div>
   ${playersPanel(t,a.players)}
-  <div class="panel"><h2>Lead over the match (${t.A} above the line)</h2><div class="in"><svg viewBox="0 0 600 120" preserveAspectRatio="none" style="width:100%;height:110px"><line x1="0" y1="60" x2="600" y2="60" stroke="#667"/><polyline fill="none" stroke="#62a8c9" stroke-width="2" points="${pts}"/></svg></div></div>`}
+  <div class="panel"><h2>Lead over the match (${t.A} above the line)</h2><div class="in"><svg viewBox="0 0 600 120" preserveAspectRatio="none" style="width:100%;height:110px"><line x1="0" y1="60" x2="600" y2="60" stroke="#4a5b73"/><polyline fill="none" stroke="#62a8c9" stroke-width="2" points="${pts}"/></svg></div></div>`}
 function playersPanel(t,p){if(!p||!p.numbers)return '<div class="panel"><h2>By shirt number</h2><div class="in mut">Shirt numbers not read yet (run theia who).</div></div>';
  const e=(d,k)=>d.errors[k]||0,oth=d=>Object.entries(d.errors).filter(([k])=>!['serve','attack','reception'].includes(k)).reduce((x,[,v])=>x+v,0);
  return `<div class="panel"><h2>${t.A} by shirt number</h2><div class="in"><p class="mut" style="margin-top:0">Number readable at ${p.coverage[0]} of ${p.coverage[1]} touches; the rest are not attributed.
   Errors count only when the player made the last touch of a rally ${t.A} lost.</p>
-  <table><tr><th>#</th><th>Touches</th><th>Serves</th><th>Aces</th><th>Serve err</th><th>Attacks</th><th>Kills</th><th>Attack err</th><th>Receptions</th><th>Reception err</th><th>Other err</th></tr>
+  <table class="num"><tr><th>#</th><th>Touches</th><th>Serves</th><th>Aces</th><th>Serve err</th><th>Attacks</th><th>Kills</th><th>Attack err</th><th>Receptions</th><th>Reception err</th><th>Other err</th></tr>
   ${Object.entries(p.numbers).map(([n,d])=>`<tr><td>${n}${p.names&&p.names[n]?' '+esc(p.names[n]):''}</td><td>${d.touches}</td><td>${d.actions.serve||0}</td><td>${d.aces}</td><td>${e(d,'serve')}</td><td>${d.actions.attack||0}</td><td>${d.kills}</td><td>${e(d,'attack')}</td><td>${d.actions.reception||0}</td><td>${e(d,'reception')}</td><td>${oth(d)}</td></tr>`).join('')}</table></div></div>`}
 
 const KEYMAP={s:['serve','A'],r:['reception','A'],t:['set','A'],a:['attack','A'],b:['block','A'],d:['dig','A'],f:['free-ball','A'],
  1:['serve','B'],2:['reception','B'],3:['set','B'],4:['attack','B'],5:['block','B'],6:['dig','B'],7:['free-ball','B'],n:['no-touch',null],o:['ignore',null]};
 const ACTS=[['serve','Serve','s',1],['reception','Reception','r',2],['set','Set','t',3],['attack','Attack','a',4],['block','Block','b',5],['dig','Dig','d',6],['free-ball','Free ball','f',7]];
 const keyOf=(a,t)=>a=='no-touch'?'n':(ACTS.find(x=>x[0]==a)||[])[t=='B'?3:2];
-$('#keys').innerHTML='<tr><th>Action</th><th>Near team</th><th>Far team</th></tr>'+ACTS.map(([a,n,k,f])=>`<tr><td>${n}</td><td><button data-k="${k}" onclick="lab('${k}')"><b>${k}</b> ${n}</button></td><td><button data-k="${f}" onclick="lab('${f}')"><b>${f}</b> ${n}</button></td></tr>`).join('')
- +'<tr><td>Not a touch</td><td colspan="2"><button data-k="n" onclick="lab(\'n\')"><b>n</b> Not a touch</button></td></tr>'
- +'<tr><td>Out of play</td><td colspan="2"><button data-k="o" onclick="lab(\'o\')"><b>o</b> Warm-up or passing around</button></td></tr>';
+$('#keys').innerHTML='<tr><th>Action</th><th>Near team</th><th>Far team</th></tr>'+ACTS.map(([a,n,k,f])=>`<tr><td>${n}</td><td><button aria-label="${n}, near team" data-k="${k}" onclick="lab('${k}')"><b>${k}</b></button></td><td><button aria-label="${n}, far team" data-k="${f}" onclick="lab('${f}')"><b>${f}</b></button></td></tr>`).join('')
+ +'<tr><td>Not a touch</td><td colspan="2"><button data-k="n" onclick="lab(\'n\')" aria-label="Not a touch"><b>n</b></button></td></tr>'
+ +'<tr><td>Out of play</td><td colspan="2"><button data-k="o" onclick="lab(\'o\')" aria-label="Warm-up or passing around" title="Warm-up or passing around"><b>o</b></button></td></tr>';
 async function labNext(){try{cur=await api('/label/next?skip='+skipped.join(','))}catch(e){$('#lhead').textContent=e;cur=null;return}
  try{const e=await api('/model/eval');$('#leval').textContent=e.validation&&e.validation.labels?`Held out: validation ${e.validation.labels} labels, touch type ${Math.round(100*e.validation.touch_type_acc)}% right; test ${e.test.labels} labels, ${Math.round(100*(e.test.touch_type_acc||0))}% right.`:'No held-out accuracy yet.'}catch(e){}
  if(cur.preparing){$('#lhead').textContent=`Preparing video previews for ${cur.preparing} more videos (a few minutes each). Try again shortly.`;$('#lv').removeAttribute('src');$('#lbelief').textContent='';ball=null;return}
@@ -283,23 +295,38 @@ function draw(){const v=$('#lv'),c=$('#ov'),g=c.getContext('2d');c.width=v.clien
     g.fillStyle='#12161dd0';g.fillRect(x,y-24,w,22);g.fillStyle='#e6eaf0';g.fillText(l,x+5,y-8)}}}
  requestAnimationFrame(draw)}
 requestAnimationFrame(draw);
-async function lab(k){if(!cur||cur.done||cur.preparing)return;const[l,t]=KEYMAP[k];
- await api(`/sets/${cur.set}/label`,{method:'POST',body:JSON.stringify({frame:cur.frame,label:l,team:t})});lastLab=cur;labNext()}
+async function lab(k){if(!cur||cur.done||cur.preparing)return;const[l,t]=KEYMAP[k],b=$(`#keys button[data-k="${k}"]`);b.classList.add('sent');
+ try{await api(`/sets/${cur.set}/label`,{method:'POST',body:JSON.stringify({frame:cur.frame,label:l,team:t})});lastLab=cur;await labNext()}catch(e){toast('Not saved: '+(e.message||e))}finally{b.classList.remove('sent')}}
 function labSkip(){if(cur&&!cur.done&&!cur.preparing){skipped.push(cur.set+'/'+cur.frame);labNext()}}
 async function labUndo(){if(!lastLab)return;await api(`/sets/${lastLab.set}/label/${lastLab.frame}`,{method:'DELETE'});lastLab=null;labNext()}
-document.onkeydown=e=>{if(view=='lib'&&edActive&&!['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)&&KEYMAP[e.key]&&e.key!='o'){const[l,t]=KEYMAP[e.key];edLabel(edActive.mid,edActive.n,l,t);return}
+document.onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()=='k'){e.preventDefault();cmdOpen();return}
+ if(e.ctrlKey||e.metaKey||e.altKey||$('#cmd').open)return;if(view=='lib'&&edActive&&!['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)&&KEYMAP[e.key]&&e.key!='o'){const[l,t]=KEYMAP[e.key];edLabel(edActive.mid,edActive.n,l,t);return}
  if(view!='lab'||['INPUT','SELECT'].includes(e.target.tagName))return;
  if(e.key==' '){e.preventDefault();if(cur&&!cur.done&&!cur.preparing)playLoop()}else if(e.key=='Backspace'){labUndo()}else if(KEYMAP[e.key])lab(e.key)};
 async function train(){try{await api('/train',{method:'POST'});drawer(true)}catch(e){fail(e)}}
 
 function drawer(open){const d=$('#drawer');d.classList.toggle('hidden',open===true?false:!d.classList.contains('hidden'));jobs()}
 async function jobs(){const js=await api('/jobs');const run=js.filter(j=>j.state=='running');if(prevRun&&!run.length&&view=='lib')loadMatches();prevRun=run.length;
- $('#stat').textContent=run.length?`${run.length} running: ${run[0].step||run[0].title}`:'';
+ $('#stat').textContent=run.length?`${run.length} running: ${run[0].step||run[0].title}`:'Hide jobs';$('#stat').classList.toggle('hidden',!run.length&&$('#drawer').classList.contains('hidden'));
  if($('#drawer').classList.contains('hidden'))return;
  $('#jobt').innerHTML='<tr><th>Job</th><th>State</th><th>Step</th><th>Elapsed</th><th></th></tr>'+js.map(j=>`<tr onclick="showLog('${j.id}')" style="cursor:pointer"><td>${j.title}</td>
  <td class="${j.state=='failed'?'bad':''}">${j.state}</td><td>${j.step||''}${j.progress!=null?' '+Math.round(j.progress*100)+'%':''}</td><td>${fmt(j.elapsed)}</td>
  <td>${j.state=='running'?`<button onclick="event.stopPropagation();api('/jobs/${j.id}/stop',{method:'POST'})">Stop</button>`:''}</td></tr>`).join('');
  if(logJob)showLog(logJob,true)}
 async function showLog(id,keep){logJob=id;const t=await fetch(`/api/jobs/${id}/log`).then(r=>r.text());const p=$('#joblog');p.classList.remove('hidden');p.textContent=t||'(no output yet)';if(!keep)p.scrollTop=p.scrollHeight}
-refresh();loadMatches();jobs();setInterval(()=>{jobs();if(view=='lib')refresh()},3000);
+let cmds=[],cmdSel=0;
+async function cmdOpen(){const d=$('#cmd');if(d.open){d.close();return}d.showModal();$('#cmdq').value='';cmdRender();
+ if(!plist.length){plist=await api('/players').catch(()=>[]);cmdRender()}}
+function cmdRender(){const q=$('#cmdq').value.toLowerCase();
+ cmds=[...[...document.querySelectorAll('nav [data-v]')].map(b=>[b.textContent,()=>show(b.dataset.v)]),['Add videos',()=>$('#add').classList.remove('hidden')],['Show jobs',()=>drawer(true)],
+  ...matches.map(m=>['Match: '+m.name,()=>{show('lib');if(q){q='';$('#q').value='';renderMatches()}const d=$(`#matches details.match[data-id="${m.id}"]`);if(d){d.open=true;setTimeout(()=>d.scrollIntoView(),200)}}]),
+  ...plist.map(p=>['Player: '+p.name,()=>{show('pla');playerPage(p.id)}])].filter(c=>c[0].toLowerCase().includes(q)).slice(0,30);
+ cmdSel=0;cmdPaint()}
+function cmdPaint(){$('#cmdl').innerHTML=cmds.length?cmds.map((c,i)=>`<button role="option" aria-selected="${i==cmdSel}" onclick="cmdRun(${i})">${esc(c[0])}</button>`).join(''):'<p class="mut">Nothing matches.</p>';$('#cmdl [aria-selected=true]')?.scrollIntoView({block:'nearest'})}
+function cmdRun(i){const c=cmds[i];if(!c)return;$('#cmd').close();c[1]()}
+$('#cmdq').oninput=cmdRender;$('#cmd').onclick=e=>{if(e.target==$('#cmd'))$('#cmd').close()};
+$('#cmdq').onkeydown=e=>{if(e.key=='ArrowDown'||e.key=='ArrowUp'){e.preventDefault();cmdSel=(cmdSel+(e.key=='ArrowDown'?1:-1)+cmds.length)%(cmds.length||1);cmdPaint()}else if(e.key=='Enter'){e.preventDefault();cmdRun(cmdSel)}};
+const fromHash=()=>{const v=location.hash.slice(1);show(document.querySelector(`nav [data-v="${v}"]`)?v:'lib',true)};
+window.onpopstate=fromHash;
+refresh();loadMatches();jobs();if(location.hash)fromHash();setInterval(()=>{jobs();if(view=='lib')refresh()},3000);
 </script></body></html>

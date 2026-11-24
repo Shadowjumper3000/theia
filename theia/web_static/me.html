@@ -1,14 +1,14 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Theia</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&display=swap">
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Theia</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
 <link rel="stylesheet" href="/static/common.css"></head><body>
-<nav><b>Theia</b><span class="sp"></span><span id="who" class="mut"></span><button onclick="postj('/logout').then(()=>location='/login')">Sign out</button></nav>
-<main><div id="b">Loading</div></main><script src="/static/common.js"></script><script>
+<nav><span class="brand">Theia</span><span class="sp"></span><span id="who" class="mut"></span><button onclick="postj('/logout').then(()=>location='/login')">Sign out</button></nav>
+<main><div id="b"><div class="skel" role="status" aria-label="Loading your results"><i></i><i></i><i></i><i></i></div></div></main><script src="/static/common.js"></script><script>
 (async()=>{const me=await api('/me');$('#who').textContent=me.name;
  let r;try{r=await api('/me/results')}catch(e){$('#b').innerHTML=`<p class="mut">${esc(e)}</p>`;return}
  const t=r.total;
- $('#b').innerHTML=`<div class="panel"><h2>${esc(r.name)}</h2><div class="in">${t.touches} touches, ${t.serves} serves, ${t.aces} aces, ${t.attacks} attacks, ${t.kills} kills, ${t.receptions} receptions, ${t.errors} errors.
+ $('#b').innerHTML=`<h1>${esc(r.name)}</h1><div class="panel"><div class="in">${totals(t)}
   <div class="row"><button class="go" onclick="shareDlg({kind:'player'},'my results and clips')">Share my results</button></div></div></div>
-  <div class="panel"><h2>Matches</h2><div class="in"><table><tr><th>Match</th><th>#</th><th>Touches</th><th>Serves</th><th>Attacks</th><th>Kills</th><th>Aces</th><th>Errors</th></tr>
+  <div class="panel"><h2>Matches</h2><div class="in"><table class="num"><tr><th>Match</th><th>#</th><th>Touches</th><th>Serves</th><th>Attacks</th><th>Kills</th><th>Aces</th><th>Errors</th></tr>
   ${r.matches.map(x=>{const s=x.stats;return`<tr><td>${esc(x.title)}</td><td>${x.number}</td>${s?`<td>${s.touches}</td><td>${s.actions.serve||0}</td><td>${s.actions.attack||0}</td><td>${s.kills}</td><td>${s.aces}</td><td>${Object.values(s.errors).reduce((a,b)=>a+b,0)}</td>`:'<td colspan="6" class="mut">not analysed</td>'}</tr>`}).join('')}</table></div></div>
   <div class="panel"><h2>My best clips</h2><div class="in">${r.clips.length?r.clips.map(c=>`<div class="mut">Rally ${c.rally}, ${esc(c.actions.join(', '))} <button onclick="shareDlg({kind:'pclip',match:'${esc(c.match)}',name:'${esc(c.file)}'},'this clip')">Share</button></div>
    <video controls preload="none" src="/api/me/clip/${encodeURIComponent(c.match)}/${encodeURIComponent(c.file)}"></video>`).join(''):'<span class="mut">No clips with your number yet.</span>'}</div></div>`})();

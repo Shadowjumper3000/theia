@@ -43,3 +43,17 @@ per set, the chosen time agrees with the existing rally start within 3 s for 13/
 ## Next steps
 1. Recall of touches in rallies (mid-rally touches), then far-side serve detection (toss and ball far away).
 2. Re-derive rally boundaries from serve evidence plus the sheet's server sequence once far serves are detectable.
+
+
+## Update: touch recall (this round)
+Cause: the prior correction (EM re-weighting to the candidates' own mix) pushed nearly every candidate to "no touch": only 19% of
+held-out hand-labelled touches were kept. Without it 93% are kept but 34% of hand-labelled non-touches too.
+Changes (all in `settings.py`, offline sweeps over the five sets against the sheet):
+1. `action_prior_strength` 0.25 (partial correction; 0 = as trained, 1 = full). Best compromise (recall 71%, false touches 25% on the hard labelled sample).
+2. `action_rally_gap_s` 3.5 (touch groups split at 3.5 s instead of 4; 3 s finds more rallies but also more extras).
+3. `action_serve_thr` 0.4 (a candidate with P(serve) >= 0.4 is kept even if P(touch) is low).
+4. Hysteresis (`action_touch_lo`) and a global shift of the team probability were tried and did not help.
+Result against the sheet (raw detection, before applying the sheet): rallies 220 of 225 points; exact matches 160 (was 108),
+no rally 20 (was 49-51), not on the sheet 15 (was 6-8), wrong server or winner 45 (was 61-68).
+Remaining: far-team serves read as the near team's (24% of far serves), and consecutive far serves (hold) are still the weakest.
+Colour of the shirt around the ball (white vs red/green) was tried as a team cue from the contact-sheet crops: no better than chance.

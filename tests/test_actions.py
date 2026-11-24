@@ -53,3 +53,26 @@ def test_overlapping_labels_of_one_touch_share_one_weight(tmp_path):
                   "team": ["A"] * 4}).to_csv(tmp_path / "l.csv", index=False)
     w = load_labels(tmp_path / "l.csv", tmp_path).set_index("frame").weight
     assert abs(w[[100, 110, 120]].sum() - HUMAN_WEIGHT) < 1e-9 and w[400] == HUMAN_WEIGHT
+
+
+def test_keep_touches_hysteresis_pulls_in_neighbours_only():
+    import numpy as np
+
+    from theia.actions import keep_touches
+
+    f = np.array([0, 30, 60, 300, 330])  # 30 fps: touches at 0 s, 1 s, 2 s, then 10 s and 11 s
+    p = np.array([0.9, 0.3, 0.1, 0.3, 0.1])
+    assert list(keep_touches(p, f, 30.0, 0.5)) == [True, False, False, False, False]
+    assert list(keep_touches(p, f, 30.0, 0.5, lo=0.25)) == [True, True, False, False, False]  # 10 s is far from any touch
+
+
+def test_prior_strength_zero_keeps_more_touches_than_full_correction():
+    import numpy as np
+
+    from theia.actions import prior_adjust
+
+    rng = np.random.default_rng(0)
+    p = np.clip(rng.dirichlet([0.3, 3.0, 0.3], 500), 1e-6, None)  # class 1 = no-touch dominates the candidates
+    full, _ = prior_adjust(p, strength=1.0)
+    none, _ = prior_adjust(p, strength=0.0)  # strength 0 leaves the classifier as trained
+    assert (none[:, 1] < 0.5).sum() > (full[:, 1] < 0.5).sum()

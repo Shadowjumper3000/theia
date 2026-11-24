@@ -123,7 +123,11 @@ class Settings:
     line_tolerance_m: float = 0.05
     # --- learned actions (`theia actions`, ball-only) ---
     action_touch_threshold: float = 0.5  # classifier P(touch) to keep a candidate
-    action_rally_gap_s: float = 4.0  # kept touches further apart than this start a new rally
+    action_prior_strength: float = 0.25  # 0 = classifier as trained (over-calls touches), 1 = fully re-weighted to the candidates' mix (misses most real touches)
+    action_touch_lo: float | None = None  # lower bar for a candidate next to a kept touch (hysteresis); None = off
+    action_hys_s: float = 3.0
+    action_serve_thr: float | None = 0.4  # P(serve) that keeps a candidate regardless of P(touch); None = off
+    action_rally_gap_s: float = 3.5  # kept touches further apart than this start a new rally
 
     @classmethod
     def load(cls, path: str | Path | None) -> "Settings":

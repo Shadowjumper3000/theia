@@ -358,7 +358,7 @@ def cmd_actions(args):
         fps = inputs[sid]["meta"]["fps"]
         sp = game.set(sid)
         cands = pd.read_csv(sp.work / "candidates.csv").drop_duplicates("frame")[["frame", "image_xy"]]
-        pred, _ = model.predict(inputs[sid]["frames"], inputs[sid]["img"], inputs[sid]["traj"], adjust=True)
+        pred, _ = model.predict(inputs[sid]["frames"], inputs[sid]["img"], inputs[sid]["traj"], adjust=s.action_prior_strength)
         pred[["frame", "action", "action_p", "p_a", "img_action", "traj_action", "disagree", "uncertainty"]].to_csv(sp.work / "uncertainty.csv", index=False)
         touches = touches.merge(pred[["frame", "disagree", "uncertainty"]], on="frame", how="left")
         touches = touches.merge(cands, on="frame", how="left").assign(time_s=(touches.frame / fps).round(2))
@@ -628,7 +628,7 @@ def main(argv=None):
                       cmd_clips)
     cl.add_argument("--top", type=int, default=10, help="number of clips")
     cl.add_argument("--team", default="A", choices="AB", help="whose highlights (A = near the camera)")
-    cl.add_argument("--max-s", type=float, default=3.0, help="clip length in seconds (short-form: keep it under 3)")
+    cl.add_argument("--max-s", type=float, default=4.0, help="clip length in seconds (short-form: keep it short)")
     stage_parser("who", "nearest player and shirt number at each near-team touch; needs `actions`", cmd_who)
     rl = stage_parser("reel", "30-60 s hype reel cut to a hype song, best moment on the bass drop; needs `actions`",
                       cmd_reel)

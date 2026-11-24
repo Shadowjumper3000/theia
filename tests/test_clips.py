@@ -19,7 +19,7 @@ def test_loud_fast_rally_with_a_spike_ranks_first():
 
 def test_clip_is_short_and_centred_on_the_hit():
     a, b = clip_window(30)
-    assert abs(b - a - 3.0) < 1e-9 and abs(a - 28.2) < 1e-9
+    assert abs(b - a - 4.0) < 1e-9 and abs(a - 27.6) < 1e-9
     assert clip_window(1.0)[0] == 0.0
 
 
@@ -62,7 +62,7 @@ def test_reel_builds_up_to_the_drop_and_cuts_get_faster():
     assert plan[k][1] == 100.0
     nb = [round(d / 0.8) for _, _, d in plan]
     assert nb[:k - 1] == sorted(nb[:k - 1], reverse=True) and nb[k + 1:] == sorted(nb[k + 1:], reverse=True)
-    assert min(nb[k + 1:]) == 2 and max(nb) == 4  # faster after the drop than before
+    assert min(nb[k + 1:]) == 3 and max(nb) == 5  # faster after the drop than before
     impact = lambda i: plan[i][1] + (nb[i] - 2) * 0.8
     hype = lambda i: h[round((impact(i) - 100) / 20)]
     pre, post = [hype(i) for i in range(k - 1)], [hype(i) for i in range(k + 1, len(plan))]
@@ -81,3 +81,18 @@ def test_a_loud_serve_is_not_a_spike_but_a_loud_hard_attack_is():
     s = score_rallies(rallies, touches, cands, pd.Series([0.05], index=[670]), loud, fps)
     top = s.iloc[0]
     assert top.rally == 2 and abs(top.peak_s - 22.0) < 1e-6 and 24 < top.volume < 26
+
+
+def test_squeaks_do_not_count_as_impacts():
+    import numpy as np
+
+    from theia.clips import hit_loudness_db
+
+    sr = 16000
+    t = np.arange(sr * 10) / sr
+    ball = np.zeros_like(t)
+    ball[5 * sr:5 * sr + 800] = np.sin(2 * np.pi * 400 * t[:800]) * 0.8  # a 50 ms thud at 5 s
+    squeak = np.zeros_like(t)
+    squeak[5 * sr:5 * sr + 4000] = np.sin(2 * np.pi * 3000 * t[:4000]) * 0.8  # a 250 ms squeak of equal peak level
+    w = lambda a: hit_loudness_db(a, sr)[int(5 / 0.05):int(5.2 / 0.05)].max()
+    assert w(ball) - w(squeak) > 25
