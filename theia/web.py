@@ -609,7 +609,7 @@ def match_rallies(mid: str) -> list[dict]:
             rows.append({"n": int(r.rally) + offset, "set": sid, "rally": int(r.rally), "start_s": float(r.start_s),
                          "end_s": float(r.end_s), "serving_team": r.serving_team, "touches": int(r.touches),
                          "sequence": r.sequence, "winner": r.winner if r.winner in score else None, "end": r.end,
-                         "review": why[i], "next_start_s": nxt, "ignore": bool(r.ignore), "fixed": bool(r.fixed),
+                         "review": why[i], "next_start_s": nxt, "ignore": bool(r.ignore), "fixed": bool(r.fixed), "reviewed": bool(r.reviewed),
                          "score_A": score["A"], "score_B": score["B"],
                          "clip_a": max(0.0, float(r.start_s) - 4.0), "fps": fps,
                          "touch_list": touch_entries(t, H, int((r.start_s - 1) * fps),
@@ -629,12 +629,12 @@ def api_matches():
         sets = match_sets(mid)
         if not sets:
             continue
-        rallies = match_rallies(mid)
+        rallies = with_flags(mid, match_rallies(mid))
         videos = []
         for sid in sets:
             rs = [r for r in rallies if r["set"] == sid]
             videos.append({"id": sid, "label": set_label(sid), "analysed": bool(rs), "rallies": len(rs),
-                           "actual": g.set_config(sid).get("winner"),
+                           "actual": g.set_config(sid).get("winner"), "flags": sum(1 for r in rs if r["flag"]),
                            "score_A": rs[-1]["score_A"] if rs else None, "score_B": rs[-1]["score_B"] if rs else None})
         prev = {"A": 0, "B": 0}
         for v in videos:
@@ -658,7 +658,7 @@ def api_matches():
             v["counted"] = ("A" if v["score_A"] > v["score_B"] else "B" if v["score_B"] > v["score_A"] else None) if v["analysed"] else None
         won = [v["actual"] for v in videos if v["actual"]]
         names = team_names(sets[0])
-        res.append({"id": mid, "games_A": won.count("A"), "games_B": won.count("B"), "games_decided": len(won), "to_review": sum(1 for v in videos if v["review"]), "rallies_to_review": sum(1 for r in rallies if r["review"]), "name": match_name(mid), "title": m.get("title", mid), "date": m.get("date"), "teams": names,
+        res.append({"id": mid, "games_A": won.count("A"), "games_B": won.count("B"), "games_decided": len(won), "to_review": sum(1 for v in videos if v["review"]), "rallies_to_review": sum(1 for r in rallies if r["flag"]), "name": match_name(mid), "title": m.get("title", mid), "date": m.get("date"), "teams": names,
                     "videos": videos, "rallies": len(rallies),
                     "score_A": rallies[-1]["score_A"] if rallies else 0, "score_B": rallies[-1]["score_B"] if rallies else 0,
                     "reel": (out / f"{mid}_reel.mp4").exists(), "clips": read_csv(out / f"{mid}_clips" / "clips.csv"),
@@ -666,13 +666,29 @@ def api_matches():
     return sorted(res, key=lambda m: m["date"] or "", reverse=True)
 
 
+def with_flags(mid: str, rows: list[dict]) -> list[dict]:
+    """One flag per rally: with a scoresheet for its video, flagged only if it disagrees with the sheet or is not
+    on it; without one, the analysis's own doubts. Anything reviewed by hand has no flag."""
+    from .sheet import compare, get as get_sheet
+
+    cmp = compare(mid, rows)
+    st = cmp["rallies"]
+    covered = {c["set"] for c in cmp["sets"]}
+    out = []
+    for r in rows:
+        info = st.get(r["n"])
+        if r["set"] in covered:
+            why = {"mismatch": "does not agree with the scoresheet", "extra": "not on the scoresheet"}.get((info or {}).get("status"))
+        else:
+            why = "; ".join(r["review"]) or None
+        out.append({**r, "sheet": (info or {}).get("status"), "sheet_info": info,
+                    "flag": bool(why) and not r["reviewed"] and not r["ignore"], "flag_why": why})
+    return out
+
+
 @app.get("/api/matches/{mid}/rallies")
 def api_match_rallies(mid: str):
-    from .sheet import compare
-
-    rows = match_rallies(mid)
-    st = compare(mid, rows)["rallies"]  # scoresheet check per rally (empty without a confirmed sheet)
-    return [{**r, "sheet": (st.get(r["n"]) or {}).get("status"), "sheet_info": st.get(r["n"])} for r in rows]
+    return with_flags(mid, match_rallies(mid))
 
 
 @app.put("/api/matches/{mid}/rally/{n}/fix")
@@ -684,7 +700,7 @@ async def api_rally_fix(mid: str, n: int, req: Request):
         raise HTTPException(404)
     if b.get("winner") not in (None, "A", "B") or b.get("serving_team") not in (None, "A", "B"):
         raise HTTPException(400, "winner and serving_team must be A or B")
-    fixes.save(r["set"], r["start_s"], None if b.get("clear") else {k: b[k] for k in b if k in ("winner", "serving_team", "ignore")})
+    fixes.save(r["set"], r["start_s"], None if b.get("clear") else {k: b[k] for k in b if k in ("winner", "serving_team", "ignore", "reviewed")})
     return {"ok": True}
 
 

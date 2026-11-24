@@ -30,7 +30,7 @@ def save(sid: str, start_s: float, patch: dict | None) -> None:
         f.pop(key(start_s), None)
     else:
         cur = f.setdefault(key(start_s), {})
-        cur.update({k: v for k, v in patch.items() if k in ("winner", "serving_team", "ignore", "source")})
+        cur.update({k: v for k, v in patch.items() if k in ("winner", "serving_team", "ignore", "source", "reviewed")})
     _path(sid).parent.mkdir(parents=True, exist_ok=True)
     _path(sid).write_text(json.dumps(f, indent=1))
 
@@ -38,12 +38,13 @@ def save(sid: str, start_s: float, patch: dict | None) -> None:
 def apply(sid: str, R: pd.DataFrame) -> pd.DataFrame:
     """Rallies with the fixes applied, plus `fixed` and `ignore` columns; running score recomputed without ignored ones."""
     R, f = R.copy(), load(sid)
-    R["fixed"], R["ignore"] = False, False
+    R["fixed"], R["ignore"], R["reviewed"] = False, False, False
     for i, r in R.iterrows():
         x = f.get(key(r.start_s))
         if x:
             R.loc[i, "fixed"] = True
             R.loc[i, "ignore"] = bool(x.get("ignore"))
+            R.loc[i, "reviewed"] = bool(x.get("reviewed")) or x.get("source") != "sheet"  # any hand edit counts; the sheet's own fixes do not
             for k in ("winner", "serving_team"):
                 if k in x:
                     R.loc[i, k] = x[k]
