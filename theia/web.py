@@ -363,9 +363,27 @@ def set_state(sid: str) -> dict:
     return s
 
 
+def build_missing_proxies() -> None:
+    """Browser previews for videos that have none (labelling needs to play them); one at a time, low priority."""
+    for sid in game().sets():
+        try:
+            src, dst = Path(game().video_for(sid)), proxies() / f"{sid}.mp4"
+            if not src.exists() or dst.exists():
+                continue
+            tmp = dst.with_suffix(".part.mp4")
+            r = subprocess.run(["nice", ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-vf", "scale=960:-2",
+                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-an",
+                                "-movflags", "+faststart", str(tmp)])
+            if r.returncode == 0:
+                tmp.replace(dst)
+        except (OSError, KeyError):
+            continue
+
+
 @app.on_event("startup")
 def _startup():
     scan()
+    threading.Thread(target=build_missing_proxies, daemon=True).start()
 
 
 @app.get("/api/sets")
@@ -797,10 +815,13 @@ def api_label_next(skip: str = ""):
 
     g = game()
     skipped = set(skip.split(","))
-    best, total, done = None, 0, 0
+    best, total, done, waiting = None, 0, 0, 0
     for sid in g.sets():
         cands = g.set(sid).work / "candidates.csv"
         if not cands.exists():
+            continue
+        if not (proxies() / f"{sid}.mp4").exists():  # nothing to play yet: counted, not offered
+            waiting += 1
             continue
         c = pd.read_csv(cands).sort_values("frame").drop_duplicates("frame")
         lab = g.root / f"{sid}_touch_labels.csv"
@@ -821,7 +842,7 @@ def api_label_next(skip: str = ""):
         if best is None or r["rank"] > best[1]["rank"]:
             best = (sid, r)
     if best is None:
-        return {"done": True, "total": total, "labelled": done}
+        return {"preparing": waiting, "total": total, "labelled": done} if waiting else {"done": True, "total": total, "labelled": done}
     sid, r = best
     fps = set_state(sid).get("fps") or 30.0
     why = (f"models disagree: image says {r.img_action}, ball path says {r.traj_action}" if r.disagree

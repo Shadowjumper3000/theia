@@ -163,6 +163,7 @@ $('#keys').innerHTML='<tr><th>Action</th><th>Near team</th><th>Far team</th></tr
  +'<tr><td>Not a touch</td><td colspan="2"><button data-k="n" onclick="lab(\'n\')"><b>n</b> Not a touch</button></td></tr>';
 async function labNext(){try{cur=await api('/label/next?skip='+skipped.join(','))}catch(e){$('#lhead').textContent=e;cur=null;return}
  try{const e=await api('/model/eval');$('#leval').textContent=e.validation&&e.validation.labels?`Held out: validation ${e.validation.labels} labels, touch type ${Math.round(100*e.validation.touch_type_acc)}% right; test ${e.test.labels} labels, ${Math.round(100*(e.test.touch_type_acc||0))}% right.`:'No held-out accuracy yet.'}catch(e){}
+ if(cur.preparing){$('#lhead').textContent=`Preparing video previews for ${cur.preparing} more videos (a few minutes each). Try again shortly.`;$('#lv').removeAttribute('src');$('#lbelief').textContent='';ball=null;return}
  if(cur.done){$('#lhead').textContent=`All ${cur.total} candidates are labelled.`;$('#lv').removeAttribute('src');$('#lbelief').textContent='';ball=null;return}
  $('#lhead').innerHTML=`<b>${{train:'Training',validation:'Validation',test:'Test'}[cur.split]}</b> candidate in ${cur.label} at ${fmt(cur.time_s)}. <span class="mut">${cur.why}. ${cur.labelled} of ${cur.total} labelled.</span>`;
  const p=cur.pred;$('#lbelief').innerHTML=p?`Model: <b>${p.action}</b> ${p.team?'by '+p.team+' ('+Math.round(100*p.team_certainty)+'% sure of team)':''}, ${Math.round(100*p.certainty)}% sure. <span class="mut">Image model says ${p.image}, ball-path model says ${p.path}.</span>`:'<span class="mut">No model prediction for this candidate yet.</span>';
@@ -173,7 +174,7 @@ function playLoop(){const v=$('#lv'),t0=Math.max(0,cur.time_s-1.2),t1=cur.time_s
  if(!v.src.includes(`/sets/${cur.set}/`))v.src=`/api/sets/${cur.set}/video`;v.onloadedmetadata=go;
  v.ontimeupdate=()=>{if(v.currentTime>t1)v.currentTime=t0};if(v.readyState>0)go()}
 function draw(){const v=$('#lv'),c=$('#ov'),g=c.getContext('2d');c.width=v.clientWidth;c.height=v.clientHeight;g.clearRect(0,0,c.width,c.height);
- if(view=='lab'&&cur&&!cur.done&&ball&&ball.balls.length){
+ if(view=='lab'&&cur&&!cur.done&&!cur.preparing&&ball&&ball.balls.length){
   const t=v.currentTime,b=ball.balls.reduce((m,x)=>Math.abs(x.t-t)<Math.abs(m.t-t)?x:m);
   if(Math.abs(b.t-t)<0.2){const k=c.width/ball.w,s=Math.max(b.w,b.h)*1.8*k,x=b.x*k-s/2,y=b.y*k-s/2,at=Math.abs(t-cur.time_s)<0.3,p=cur.pred;
    g.lineWidth=at?3:1.5;g.strokeStyle=at?'#62a8c9':'#ffffff88';g.strokeRect(x,y,s,s);
@@ -181,12 +182,12 @@ function draw(){const v=$('#lv'),c=$('#ov'),g=c.getContext('2d');c.width=v.clien
     g.fillStyle='#12161dd0';g.fillRect(x,y-24,w,22);g.fillStyle='#e6eaf0';g.fillText(l,x+5,y-8)}}}
  requestAnimationFrame(draw)}
 requestAnimationFrame(draw);
-async function lab(k){if(!cur||cur.done)return;const[l,t]=KEYMAP[k];
+async function lab(k){if(!cur||cur.done||cur.preparing)return;const[l,t]=KEYMAP[k];
  await api(`/sets/${cur.set}/label`,{method:'POST',body:JSON.stringify({frame:cur.frame,label:l,team:t})});lastLab=cur;labNext()}
-function labSkip(){if(cur&&!cur.done){skipped.push(cur.set+'/'+cur.frame);labNext()}}
+function labSkip(){if(cur&&!cur.done&&!cur.preparing){skipped.push(cur.set+'/'+cur.frame);labNext()}}
 async function labUndo(){if(!lastLab)return;await api(`/sets/${lastLab.set}/label/${lastLab.frame}`,{method:'DELETE'});lastLab=null;labNext()}
 document.onkeydown=e=>{if(view!='lab'||['INPUT','SELECT'].includes(e.target.tagName))return;
- if(e.key==' '){e.preventDefault();if(cur&&!cur.done)playLoop()}else if(e.key=='Backspace'){labUndo()}else if(KEYMAP[e.key])lab(e.key)};
+ if(e.key==' '){e.preventDefault();if(cur&&!cur.done&&!cur.preparing)playLoop()}else if(e.key=='Backspace'){labUndo()}else if(KEYMAP[e.key])lab(e.key)};
 async function train(){try{await api('/train',{method:'POST'});drawer(true)}catch(e){fail(e)}}
 
 function drawer(open){const d=$('#drawer');d.classList.toggle('hidden',open===true?false:!d.classList.contains('hidden'));jobs()}
