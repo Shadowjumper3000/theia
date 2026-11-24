@@ -17,13 +17,27 @@ def test_split_is_stable_per_minute_and_covers_all_three():
     assert len(set(split_of("game_1", [0, 600, 1200], 30.0))) == 1  # same minute, same split
 
 
-def test_rallies_after_the_set_ended_are_dropped():
+def test_rallies_after_the_set_ended_are_flagged_not_dropped():
     import pandas as pd
 
-    from theia.actions import trim_to_set_end
-    # B runs away to 25-10 after which more "rallies" are found (15-30 in the report): keep up to 25-10 only
+    from theia.actions import rally_reasons, set_end_index
     a, b = [0, 1, 1, 2, 3, 3, 3, 4, 5], [1, 1, 2, 2, 2, 3, 4, 4, 4]
     R = pd.DataFrame({"score_A": a + [5] * 25, "score_B": b + list(range(5, 30))})
-    t = trim_to_set_end(R, 25)
-    assert t.score_B.iloc[-1] == 25 and t.score_A.iloc[-1] == 5 and len(t) < len(R)
-    assert len(trim_to_set_end(R.iloc[:12], 25)) == 12  # never reaches a legal end: kept whole, flagged elsewhere
+    end = set_end_index(R, 25)
+    assert R.score_B[end] == 25 and R.score_A[end] == 5
+    R["winner"] = "B"
+    R["sequence"] = "B serve > A reception > B block"
+    why = rally_reasons(R, 1)
+    assert len(why) == len(R) and not any(why[: end + 1]) and all("after the set's last point" in w for w in why[end + 1:])
+
+
+def test_incomplete_rallies_are_flagged():
+    import pandas as pd
+
+    from theia.actions import rally_reasons
+    R = pd.DataFrame({"score_A": [0, 0, 0, 0], "score_B": [1, 1, 1, 1], "winner": ["B", "B", None, "B"],
+                      "sequence": ["B serve > A reception > A set", "B serve > B serve", "A reception > A set > A attack",
+                                   "A serve > B reception > B set > B attack > A dig"]})
+    w = rally_reasons(R, 1)
+    assert any("set" in x for x in w[0]) and "serve counted twice" in w[1]
+    assert "no point decided" in w[2] and "no serve found" in w[2] and w[3] == []

@@ -162,7 +162,7 @@ def make_proxy(j: dict, sid: str) -> Path | None:
         return dst
     tmp = dst.with_suffix(".part.mp4")
     ok = sh(j, [ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-vf", "scale=960:-2",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-an",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
                 "-movflags", "+faststart", str(tmp)], "web preview")
     if ok:
         tmp.replace(dst)
@@ -365,14 +365,15 @@ def set_state(sid: str) -> dict:
 
 def build_missing_proxies() -> None:
     """Browser previews for videos that have none (labelling needs to play them); one at a time, low priority."""
-    for sid in game().sets():
+    size = lambda x: Path(game().video_for(x)).stat().st_size if Path(game().video_for(x)).exists() else 0
+    for sid in sorted(game().sets(), key=size):  # short ones first: they are watchable in a minute
         try:
             src, dst = Path(game().video_for(sid)), proxies() / f"{sid}.mp4"
             if not src.exists() or dst.exists():
                 continue
             tmp = dst.with_suffix(".part.mp4")
             r = subprocess.run(["nice", ffmpeg(), "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-vf", "scale=960:-2",
-                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-an",
+                                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
                                 "-movflags", "+faststart", str(tmp)])
             if r.returncode == 0:
                 tmp.replace(dst)
@@ -501,7 +502,7 @@ def api_reel(sid: str):
     return j
 
 
-from .actions import legal_score, set_target, trim_to_set_end  # noqa: E402
+from .actions import legal_score, rally_reasons, set_end_index, set_target  # noqa: E402
 
 
 def match_sets(mid: str) -> list[str]:
@@ -520,24 +521,25 @@ def match_rallies(mid: str) -> list[dict]:
         if not rp.exists():
             continue
         R = pd.read_csv(rp)
-        full = R
-        R = trim_to_set_end(R, set_target(pos))  # nothing after the set's last point counts
+        why = rally_reasons(R, pos)
         T = pd.read_csv(tp) if tp.exists() else pd.DataFrame(columns=["frame", "decoded", "decoded_team"])
         if "disagree" not in T:
             T["disagree"] = False
         fps = json.loads((g.set(sid).work / "meta.json").read_text())["fps"]
-        for r in R.itertuples():
+        for i, r in enumerate(R.itertuples()):
             if r.winner in score:
                 score[r.winner] += 1
+            nxt = float(R.start_s.iloc[i + 1]) if i + 1 < len(R) else None
             t = T[(T.frame >= int(r.start_s * fps) - 1) & (T.frame <= int(r.end_s * fps) + 1)]
             rows.append({"n": int(r.rally) + offset, "set": sid, "rally": int(r.rally), "start_s": float(r.start_s),
                          "end_s": float(r.end_s), "serving_team": r.serving_team, "touches": int(r.touches),
                          "sequence": r.sequence, "winner": r.winner if r.winner in score else None, "end": r.end,
+                         "review": why[i], "next_start_s": nxt,
                          "score_A": score["A"], "score_B": score["B"],
                          "touch_list": [{"time_s": round(x.frame / fps, 2), "action": x.decoded, "team": x.decoded_team,
                                          "flag": bool(x.disagree)}
                                         for x in t.itertuples()]})
-        offset += int(full.rally.max())
+        offset += int(R.rally.max())
     return rows
 
 
@@ -567,14 +569,15 @@ def api_matches():
             target = set_target(i)
             rp = out_dir / f"{v['id']}_ball_rallies.csv"
             full = pd.read_csv(rp) if rp.exists() else None
-            v["ignored"] = len(full) - len(trim_to_set_end(full, target)) if full is not None else 0
+            end = set_end_index(full, target) if full is not None else None
+            v["after_end"] = len(full) - end - 1 if end is not None else 0
             v["review"] = (f"counted {v['score_A']}-{v['score_B']}; a set ends at {target} with a two-point lead"
                            if v["analysed"] and not legal_score(v["score_A"], v["score_B"], target) else None)
         for v in videos:  # winner by rally count, to compare with the real result
             v["counted"] = ("A" if v["score_A"] > v["score_B"] else "B" if v["score_B"] > v["score_A"] else None) if v["analysed"] else None
         won = [v["actual"] for v in videos if v["actual"]]
         names = team_names(sets[0])
-        res.append({"id": mid, "games_A": won.count("A"), "games_B": won.count("B"), "games_decided": len(won), "to_review": sum(1 for v in videos if v["review"]), "name": match_name(mid), "title": m.get("title", mid), "date": m.get("date"), "teams": names,
+        res.append({"id": mid, "games_A": won.count("A"), "games_B": won.count("B"), "games_decided": len(won), "to_review": sum(1 for v in videos if v["review"]), "rallies_to_review": sum(1 for r in rallies if r["review"]), "name": match_name(mid), "title": m.get("title", mid), "date": m.get("date"), "teams": names,
                     "videos": videos, "rallies": len(rallies),
                     "score_A": rallies[-1]["score_A"] if rallies else 0, "score_B": rallies[-1]["score_B"] if rallies else 0,
                     "reel": (out / f"{mid}_reel.mp4").exists(), "clips": read_csv(out / f"{mid}_clips" / "clips.csv"),
@@ -595,9 +598,11 @@ def api_rally_clip(mid: str, n: int):
         raise HTTPException(404)
     out = home() / "output" / GAME_ID / f"{mid}_rallies"
     out.mkdir(parents=True, exist_ok=True)
-    p = out / f"rally_{n}_{int(r['start_s'])}.mp4"
-    if not p.exists():
-        a, b = max(0.0, r["start_s"] - 2.0), r["end_s"] + 2.5
+    p = out / f"rally_{n}_{int(r['start_s'])}_v2.mp4"
+    if not p.exists():  # serve preparation before, the point after; never into the next rally's serve
+        a, b = max(0.0, r["start_s"] - 4.0), r["end_s"] + 6.0
+        if r["next_start_s"]:
+            b = max(r["end_s"] + 2.5, min(b, r["next_start_s"] - 2.5))
         tmp = p.with_suffix(".part.mp4")
         subprocess.run([ffmpeg(), "-y", "-loglevel", "error", "-ss", f"{a:.2f}", "-t", f"{b - a:.2f}", "-i",
                         game().video_for(r["set"]), "-vf", "scale=960:-2", "-c:v", "libx264", "-preset", "veryfast",
@@ -810,6 +815,17 @@ def api_job_stop(jid: str):
 
 # ------------------------------------------------------------------ labelling
 
+def flagged_spans(sid: str) -> list[tuple[float, float, str]]:
+    """(from_s, to_s, reasons) of the rallies of a video that need a human look, with room before for a missed serve."""
+    rp = home() / "output" / GAME_ID / f"{sid}_ball_rallies.csv"
+    mid = match_of(sid)
+    if not rp.exists():
+        return []
+    R = pd.read_csv(rp)
+    pos = match_sets(mid).index(sid) + 1 if sid in match_sets(mid) else 1
+    return [(float(r.start_s) - 5.0, float(r.end_s) + 2.0, ", ".join(w)) for r, w in zip(R.itertuples(), rally_reasons(R, pos)) if w]
+
+
 @app.get("/api/label/next")
 def api_label_next(skip: str = ""):
     """The next candidate to label over all videos: where the image and trajectory models disagree first, then
@@ -833,6 +849,7 @@ def api_label_next(skip: str = ""):
         todo = c[~c.frame.isin(have) & ~(sid + "/" + c.frame.astype(str)).isin(skipped)]
         if todo.empty:
             continue
+        flagged = flagged_spans(sid)
         u = g.set(sid).work / "uncertainty.csv"
         if u.exists():
             todo = todo.merge(pd.read_csv(u), on="frame", how="left")
@@ -840,7 +857,11 @@ def api_label_next(skip: str = ""):
             if col not in todo:
                 todo[col] = val
         todo["disagree"] = todo.disagree.fillna(False).astype(bool)
-        todo["rank"] = todo.disagree * 2 + todo.uncertainty.fillna(-1.0)
+        fps0 = set_state(sid).get("fps") or 30.0
+        todo["review"] = ""
+        for a0, b0, why0 in flagged:  # candidates in a rally that needs a human look come first
+            todo.loc[(todo.frame >= a0 * fps0) & (todo.frame <= b0 * fps0), "review"] = why0
+        todo["rank"] = todo.disagree * 2 + todo.uncertainty.fillna(-1.0) + (todo.review != "") * 10
         r = todo.sort_values(["rank", "frame"], ascending=[False, True]).iloc[0]
         if best is None or r["rank"] > best[1]["rank"]:
             best = (sid, r)
@@ -848,7 +869,7 @@ def api_label_next(skip: str = ""):
         return {"preparing": waiting, "total": total, "labelled": done} if waiting else {"done": True, "total": total, "labelled": done}
     sid, r = best
     fps = set_state(sid).get("fps") or 30.0
-    why = (f"models disagree: image says {r.img_action}, ball path says {r.traj_action}" if r.disagree
+    why = (f"rally flagged: {r.review}" if r.review else f"models disagree: image says {r.img_action}, ball path says {r.traj_action}" if r.disagree
            else f"model unsure ({round(100 * (1 - r.uncertainty))}% sure of {r.action})" if r.uncertainty >= 0 else "next in order")
     pred = None
     if r.uncertainty >= 0:  # the model's own opinion of this candidate, drawn over the video

@@ -102,7 +102,7 @@ function renderMatches(){const list=matches.filter(m=>!q||(m.name+' '+m.teams.A+
  const open=new Set([...document.querySelectorAll('#matches details.match[open]')].map(d=>d.dataset.id));
  $('#matches').innerHTML=list.length?`<div class="panel"><h2>Matches</h2>${list.map(m=>`<details class="match" data-id="${m.id}" ${open.has(m.id)?'open':''} ontoggle="if(this.open)openMatch('${m.id}')">
   <summary><b>${m.name}</b>, ${m.games_decided?`${m.teams.A} ${m.games_A} : ${m.games_B} ${m.teams.B}`:'result not entered'}
-   <span class="mut">(rallies counted ${m.score_A} - ${m.score_B})</span>${m.to_review?` <span class="bad">${m.to_review} to review</span>`:''}</summary>
+   <span class="mut">(rallies counted ${m.score_A} - ${m.score_B})</span>${m.to_review||m.rallies_to_review?` <span class="bad">${[m.to_review?m.to_review+' sets':'',m.rallies_to_review?m.rallies_to_review+' rallies':''].filter(Boolean).join(', ')} to review</span>`:''}</summary>
   <div id="mb_${m.id}"></div></details>`).join('')}</div>`:'<p class="mut">No matches yet. Add videos with a match name, or tag the untagged ones.</p>';
  list.forEach(m=>{if(open.has(m.id))openMatch(m.id)})}
 function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b.dataset.done)return;b.dataset.done=1;
@@ -110,9 +110,10 @@ function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b
  b.innerHTML=`<table><tr><th>Set</th><th>Counted</th><th>Won by</th><th>Check</th><th>Range (s)</th><th></th></tr>${m.videos.map(v=>`<tr><td>${v.label.split(' - ').pop()}</td>
   <td>${v.analysed?v.score_A+' - '+v.score_B:'not analysed'}</td>
   <td><select onchange="put('/sets/${v.id}/winner',{winner:this.value}).then(loadMatches)"><option value="">?</option>${opt(v,'A')}${opt(v,'B')}</select></td>
-  <td>${v.ignored?`<div class="mut">${v.ignored} rallies after the set's last point ignored</div>`:''}${v.review?`<span class="bad">${v.review}</span>`:v.actual&&v.counted&&v.actual!=v.counted?`<span class="bad">analysis says ${T(m,v.counted)}</span>`:v.actual&&v.counted?'<span class="ok">agrees</span>':''}</td>
-  <td>${rangeCells(st(v))}</td><td><button onclick="run('${v.id}')">Run</button> <a href="/api/sets/${v.id}/xlsx" style="color:var(--acc)">xlsx</a>
+  <td>${v.after_end?`<div class="bad">${v.after_end} rallies after the set's last point, check them</div>`:''}${v.review?`<span class="bad">${v.review}</span>`:v.actual&&v.counted&&v.actual!=v.counted?`<span class="bad">analysis says ${T(m,v.counted)}</span>`:v.actual&&v.counted?'<span class="ok">agrees</span>':''}</td>
+  <td>${rangeCells(st(v))}</td><td><button onclick="watchSet('${m.id}','${v.id}',0)">Watch</button> <button onclick="run('${v.id}')">Run</button> <a href="/api/sets/${v.id}/xlsx" style="color:var(--acc)">xlsx</a>
    <button title="Remove from this match" onclick="put('/sets/${v.id}/match',{title:''}).then(()=>{loadMatches();refresh()})">Untag</button></td></tr>`).join('')}</table>
+  <div id="fp_${m.id}"></div>
   <div class="row"><button onclick="post('/sets/${m.first_set}/reel')">${m.reel?'New reel':'Make reel'}</button><button onclick="post('/sets/${m.first_set}/clips')">Re-cut highlights</button></div>
   ${m.reel?`<video controls preload="none" src="/api/matches/${m.id}/reel"></video>`:''}
   ${m.clips.length?`<details><summary>Highlights (${m.clips.length})</summary>${m.clips.map(c=>`<div class="mut">Rally ${c.match_rally}</div><video controls preload="none" src="/api/matches/${m.id}/clips/${c.file}"></video>`).join('')}</details>`:''}
@@ -121,11 +122,15 @@ function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b
  api(`/matches/${id}/rallies`).then(rs=>{$('#rl_'+id).className='';$('#rl_'+id).innerHTML=rs.length?rs.map(r=>rallyHtml(m,r)).join(''):'<p class="mut">No analysed rallies yet.</p>'})}
 async function post(p){try{await api(p,{method:'POST'});drawer(true)}catch(e){fail(e)}}
 function rallyHtml(m,r){const part=m.videos.find(v=>v.id==r.set).label.split(' - ').pop();
- const text=`rally ${r.n} ${part} ${T(m,r.winner)||''} ${m.teams.A} ${m.teams.B}`.toLowerCase();
+ const text=`rally ${r.n} ${part} ${T(m,r.winner)||''} ${m.teams.A} ${m.teams.B} ${r.review.length?'review '+r.review.join(' '):''}`.toLowerCase();
  return `<details class="rally" data-text="${text}" ontoggle="if(this.open)rallyVideo(this,'${m.id}',${r.n})"><summary>Rally ${r.n}, ${part}, ${fmt(r.start_s)}, ${r.touches} touches,
-  ${r.winner?'point '+T(m,r.winner):'undecided'} <span class="mut">(${r.score_A} - ${r.score_B})</span></summary>
-  <div class="rv"></div><p class="mut" style="margin:0">${T(m,r.serving_team)} served, ended: ${r.end}</p>
+  ${r.winner?'point '+T(m,r.winner):'undecided'} <span class="mut">(${r.score_A} - ${r.score_B})</span>${r.review.length?` <span class="bad">review: ${r.review.join(', ')}</span>`:''}</summary>
+  <div class="rv"></div><button onclick="watchSet('${m.id}','${r.set}',${Math.max(0,r.start_s-6)})">Watch in the full set</button><p class="mut" style="margin:0">${T(m,r.serving_team)} served, ended: ${r.end}</p>
   <table><tr><th>Time</th><th>Team</th><th>Action</th><th></th></tr>${r.touch_list.map(t=>`<tr><td>${fmt(t.time_s)}</td><td>${T(m,t.team)}</td><td>${t.action}</td><td class="bad">${t.flag?'models disagree':''}</td></tr>`).join('')}</table></details>`}
+function watchSet(mid,sid,t){const m=matches.find(x=>x.id==mid),v=m.videos.find(x=>x.id==sid),b=$('#fp_'+mid);
+ b.innerHTML=`<div class="row"><b>${v.label.split(' - ').pop()}, full video</b><button onclick="this.closest('[id^=fp_]').innerHTML=''">Close</button></div>
+  <video controls autoplay playsinline src="/api/sets/${sid}/video" onloadedmetadata="this.currentTime=${t}" onerror="this.outerHTML='<p class=bad>The preview of this video is not ready yet (it is built in the background).</p>'"></video>`;
+ b.scrollIntoView({block:'nearest'})}
 function rallyVideo(d,mid,n){const b=d.querySelector('.rv');if(b.dataset.done)return;b.dataset.done=1;b.innerHTML=`<video controls autoplay muted playsinline src="/api/matches/${mid}/rally/${n}.mp4"></video>`}
 function filterRallies(mid,t){document.querySelectorAll(`#rl_${mid}>details`).forEach(d=>d.style.display=d.dataset.text.includes(t)?'':'none')}
 

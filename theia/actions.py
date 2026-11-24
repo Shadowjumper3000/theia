@@ -213,13 +213,35 @@ def set_target(position: int) -> int:
     return 15 if position == 5 else 25
 
 
-def trim_to_set_end(rallies: pd.DataFrame, target: int) -> pd.DataFrame:
-    """Rallies up to the one that ends the set (first running score that is a finished set). What follows is
-    not part of the set (warm-up, the next set, rallies the analysis invented), so it must not count."""
+def set_end_index(rallies: pd.DataFrame, target: int) -> int | None:
+    """Position of the rally whose running score first is a finished set, else None. Rallies after it are
+    not part of the set (warm-up, the next set, rallies the analysis invented): flag them, do not drop them."""
     for i, (a, b) in enumerate(zip(rallies.score_A, rallies.score_B)):
         if legal_score(int(a), int(b), target):
-            return rallies.iloc[: i + 1]
-    return rallies
+            return i
+    return None
+
+
+def rally_reasons(rallies: pd.DataFrame, position: int) -> list[list[str]]:
+    """Per rally, why it needs a human look (empty list = nothing odd): outside the set, no point, or a touch
+    sequence that cannot be a whole rally."""
+    end = set_end_index(rallies, set_target(position))
+    out = []
+    for i, r in enumerate(rallies.itertuples()):
+        acts = [a.split() for a in str(r.sequence).split(" > ")]
+        why = []
+        if end is not None and i > end:
+            why.append("after the set's last point")
+        if r.winner not in ("A", "B"):
+            why.append("no point decided")
+        if not acts or acts[0][1:] != ["serve"]:
+            why.append("no serve found")
+        if len(acts) > 1 and acts[0] == acts[1]:
+            why.append("serve counted twice")
+        if acts and acts[-1][1:] == ["set"]:
+            why.append("ends on a set, the attack is missing")
+        out.append(why)
+    return out
 
 
 # ---------------------------------------------------------------- rally grammar
