@@ -327,7 +327,8 @@ def set_label(sid: str) -> str:
         "Training" if g.set_config(x).get("role") == "training" else "Video")
     key = name(sid)
     same = sorted(x for x in g.sets() if name(x) == key)
-    return key if len(same) == 1 else f"{key} - part {same.index(sid) + 1}"
+    kind = "set" if g.set_config(sid).get("match") else "match"  # a video of a match is one set of it
+    return key if len(same) == 1 else f"{key} - {kind} {same.index(sid) + 1}"
 
 
 def set_state(sid: str) -> dict:
@@ -479,6 +480,12 @@ def api_reel(sid: str):
     return j
 
 
+def legal_score(a: int, b: int, target: int) -> bool:
+    """A finished set: first to `target` with two clear points (deuce goes on until the lead is exactly two)."""
+    hi, lo = max(a, b), min(a, b)
+    return hi >= target and (hi - lo == 2 if hi > target else hi - lo >= 2)
+
+
 def match_sets(mid: str) -> list[str]:
     g = game()
     return [x for x in g.sets() if g.set_config(x).get("match") == mid]
@@ -532,11 +539,15 @@ def api_matches():
         for v in videos:
             if v["analysed"]:
                 v["score_A"], v["score_B"], prev = v["score_A"] - prev["A"], v["score_B"] - prev["B"], {"A": v["score_A"], "B": v["score_B"]}
+        for i, v in enumerate(videos, 1):  # counted score that no finished set can have: the analysis missed or invented rallies
+            target = 15 if i == 5 else 25
+            v["review"] = (f"counted {v['score_A']}-{v['score_B']}; a set ends at {target} with a two-point lead"
+                           if v["analysed"] and not legal_score(v["score_A"], v["score_B"], target) else None)
         for v in videos:  # winner by rally count, to compare with the real result
             v["counted"] = ("A" if v["score_A"] > v["score_B"] else "B" if v["score_B"] > v["score_A"] else None) if v["analysed"] else None
         won = [v["actual"] for v in videos if v["actual"]]
         names = team_names(sets[0])
-        res.append({"id": mid, "games_A": won.count("A"), "games_B": won.count("B"), "games_decided": len(won), "name": match_name(mid), "title": m.get("title", mid), "date": m.get("date"), "teams": names,
+        res.append({"id": mid, "games_A": won.count("A"), "games_B": won.count("B"), "games_decided": len(won), "to_review": sum(1 for v in videos if v["review"]), "name": match_name(mid), "title": m.get("title", mid), "date": m.get("date"), "teams": names,
                     "videos": videos, "rallies": len(rallies),
                     "score_A": rallies[-1]["score_A"] if rallies else 0, "score_B": rallies[-1]["score_B"] if rallies else 0,
                     "reel": (out / f"{mid}_reel.mp4").exists(), "clips": read_csv(out / f"{mid}_clips" / "clips.csv"),
@@ -769,8 +780,17 @@ def api_label_next(sid: str, after: int = -1):
     if nxt.empty:
         return {"done": True, "total": len(c), "labelled": len(done)}
     r = nxt.iloc[0]
+    from .actions import split_of
+
     return {"frame": int(r.frame), "time_s": round(r.frame / fps, 2), "xy": r.get("image_xy"), "total": len(c),
-            "labelled": len(done)}
+            "labelled": len(done), "split": str(split_of(sid, [r.frame], fps)[0])}
+
+
+@app.get("/api/model/eval")
+def api_model_eval():
+    """Held-out accuracy of the last `actions` run (validation and test minutes), if there was one."""
+    p = home() / "output" / GAME_ID / "model_eval.json"
+    return json.loads(p.read_text()) if p.exists() else {}
 
 
 @app.post("/api/sets/{sid}/label")

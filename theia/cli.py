@@ -324,7 +324,7 @@ def cmd_actions(args):
     """Learned touch actions for whole sets from the ball alone: one model trained on every
     labelled set of the game (hand labels weigh more than contact-sheet labels), then the
     rally grammar, then rallies and a score from the serve sequence. Team-level stats only."""
-    from .actions import run_set, set_inputs, train_game
+    from .actions import evaluate, run_set, set_inputs, train_game
     import pandas as pd
 
     from .stats import player_stats, rally_log, touch_log
@@ -344,7 +344,11 @@ def cmd_actions(args):
         for sid in dg.sets():
             if (dg.set(sid).work / "candidates.csv").exists():
                 donors[f"{gid}/{sid}"] = set_inputs(dg, sid)
-    shared = None if args.holdout else train_game({**donors, **inputs})
+    shared = None if args.holdout else train_game({**donors, **inputs}, args.use_all)
+    if shared and not args.use_all:  # honest numbers: hand labels in minutes the model never trained on
+        ev = evaluate(shared, {**donors, **inputs})
+        (game.output / "model_eval.json").write_text(json.dumps(ev, indent=1))
+        print("held-out hand labels:", json.dumps(ev))
     for sid in wanted:
         if sid not in inputs:
             print(f"[{sid}] no candidates yet: `theia candidates {game.id} {sid}`")
@@ -571,6 +575,7 @@ def main(argv=None):
                       cmd_actions)
     ac.add_argument("--render", action="store_true", help="also cut a video of the rallies with touches and score")
     ac.add_argument("--train-on", nargs="+", metavar="GAME", help="also train on the labelled sets of these games")
+    ac.add_argument("--use-all", action="store_true", help="train on validation and test minutes too (no held-out numbers)")
     ac.add_argument("--holdout", action="store_true", help="predict each set with a model that never saw its labels")
     cl = stage_parser("clips", "short clips of the most hyped rallies (volume, ball speed, spikes); needs `actions`",
                       cmd_clips)

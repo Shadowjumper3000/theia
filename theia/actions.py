@@ -174,15 +174,27 @@ def load_labels(human_csv: Path, sheet_dir: Path) -> pd.DataFrame:
         t = h.time_s if "time_s" in h else h.frame / 30.0
         new = (h.label.ne(h.label.shift()) | h.team.astype(str).ne(h.team.astype(str).shift()) | (t.diff() > 0.8)).cumsum()
         h = h.assign(weight=HUMAN_WEIGHT / h.groupby(new).frame.transform("size"))
-        parts.append(h[["frame", "label", "team", "weight"]])
+        parts.append(h[["frame", "label", "team", "weight"]].assign(human=True))
     ai = sorted(sheet_dir.glob("ai_labels*.csv"))
     if ai:
         a = pd.concat([pd.read_csv(f) for f in ai]).drop_duplicates("frame", keep="last")
         a = a[a.label.isin(ACTIONS)]
         if parts:
             a = a[~a.frame.isin(parts[0].frame)]
-        parts.append(a[["frame", "label", "team"]].assign(weight=1.0))
-    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["frame", "label", "team", "weight"])
+        parts.append(a[["frame", "label", "team"]].assign(weight=1.0, human=False))
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["frame", "label", "team", "weight", "human"])
+
+
+SPLIT_BLOCK_S = 60.0  # one minute of play stays in one split: neighbouring candidates look alike, so never straddle
+
+
+def split_of(set_id: str, frames, fps: float) -> np.ndarray:
+    """'train' (70%), 'validation' (15%) or 'test' (15%) per frame, fixed by the set and the minute it falls in.
+    Validation tunes, test is looked at once; neither is ever trained on (see train_game)."""
+    import zlib
+
+    h = np.array([zlib.crc32(f"{set_id}:{int(f / fps // SPLIT_BLOCK_S)}".encode()) % 100 for f in np.asarray(frames)])
+    return np.where(h < 70, "train", np.where(h < 85, "validation", "test"))
 
 
 # ---------------------------------------------------------------- rally grammar
@@ -322,17 +334,41 @@ def set_inputs(game, set_id: str) -> dict:
         points = h[h.label == "point"][["frame", "team"]]
     return {"meta": meta, "frames": cands.frame.to_numpy(), "img": np.stack(cands.x.to_list()), "traj": traj,
             "label": lab.label.to_numpy(), "team": lab.team.to_numpy(), "weight": lab.weight.to_numpy(),
+            "human": lab.human.fillna(False).to_numpy(dtype=bool), "split": split_of(set_id, cands.frame, meta["fps"]),
             "points": points}
 
 
-def train_game(inputs: dict[str, dict]) -> ActionModel:
-    """One model over every labelled candidate of the given sets."""
-    ok = {s: d["label"].astype(object) == d["label"].astype(object) for s, d in inputs.items()}  # not NaN
+def train_game(inputs: dict[str, dict], use_all: bool = False) -> ActionModel:
+    """One model over every labelled candidate of the given sets, validation and test minutes left out
+    (use_all=True refits on everything once the numbers are accepted)."""
+    ok = {s: (d["label"].astype(object) == d["label"].astype(object)) & (use_all | (d.get("split", "train") == "train"))
+          for s, d in inputs.items()}  # not NaN
     cat = lambda key: np.concatenate([d[key][ok[s]] for s, d in inputs.items()])
     if sum(m.sum() for m in ok.values()) == 0:
         raise SystemExit("no labelled touches yet: `theia label` a set, or add contact-sheet labels")
     return ActionModel().fit(cat("img"), cat("traj"), cat("label").astype(str), cat("team").astype(object).astype(str),
                              cat("weight").astype(float))
+
+
+def evaluate(model: ActionModel, inputs: dict[str, dict]) -> dict:
+    """Accuracy on hand labels in the validation and test minutes: touch type (among labelled touches) and team."""
+    res = {}
+    for name in ("validation", "test"):
+        y, yp, t, tp = [], [], [], []
+        for d in inputs.values():
+            m = d["human"] & (d["split"] == name) & (d["label"].astype(object) == d["label"].astype(object))
+            if not m.any():
+                continue
+            pred, _ = model.predict(d["frames"][m], d["img"][m], d["traj"][m])
+            y += list(d["label"][m]); yp += list(pred.action)
+            tm = np.array([lab != "no-touch" and tm_ in ("A", "B") for lab, tm_ in zip(d["label"][m], d["team"][m])])
+            t += list(d["team"][m][tm]); tp += list(np.where(pred.p_a[tm] >= 0.5, "A", "B"))
+        y, yp, t, tp = map(np.array, (y, yp, t, tp))
+        touch = y != "no-touch"
+        res[name] = {"labels": len(y), "action_acc": round(float((y == yp).mean()), 3) if len(y) else None,
+                     "touch_type_acc": round(float((y[touch] == yp[touch]).mean()), 3) if touch.any() else None,
+                     "team_acc": round(float((t == tp).mean()), 3) if len(t) else None}
+    return res
 
 
 def run_set(model: ActionModel, d: dict, s) -> tuple[pd.DataFrame, list]:

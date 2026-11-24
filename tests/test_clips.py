@@ -33,7 +33,7 @@ def test_drop_and_beat_found_and_best_moment_lands_on_the_drop():
     assert abs(d["drop_s"] - 25) < 0.1 and abs(d["beat_s"] - 0.5) < 0.03
     scored = pd.DataFrame({"hype": [1.0, 0.5, 0.2], "peak_s": [100.0, 40.0, 10.0], "spike_s": [np.nan] * 3})
     plan, lead = plan_reel(scored.assign(set="s1"), 0.5, 25.0)
-    assert plan[1][1] + plan[1][2] == plan[2][1] == 100.0  # impact is where the drop segment starts
+    assert plan[-2][1] + plan[-2][2] == plan[-1][1] == 100.0  # impact is where the drop segment starts (no moments left for after it)
 
 
 def test_only_the_chosen_teams_spikes_and_wins_count():
@@ -52,16 +52,20 @@ def test_only_the_chosen_teams_spikes_and_wins_count():
     assert s.rally[0] == 5  # A's hardest attack ranks first
 
 
-def test_reel_builds_up_to_the_drop_and_cuts_on_slow_beats():
+def test_reel_builds_up_to_the_drop_and_cuts_get_faster():
     from theia.clips import plan_reel
     h = np.linspace(1, 0.1, 12)
     scored = pd.DataFrame({"hype": h, "peak_s": 100 + 20 * np.arange(12.0), "spike_s": [np.nan] * 12, "set": "s"})
-    plan, lead = plan_reel(scored, 0.4, 30.0)  # 150 BPM song: half-time, 0.8 s beats, 3.2 s segments
-    assert all(abs(d - 3.2) < 1e-9 for _, _, d in plan)
-    k = round(lead / 3.2)  # segments before the drop segment, which starts on the best moment
+    plan, lead = plan_reel(scored, 0.4, 30.0)  # 150 BPM song: half-time, 0.8 s beats
+    ends = np.cumsum([d for _, _, d in plan])
+    k = int(np.argmin(abs(ends - lead))) + 1  # the drop segment starts on the best moment
     assert plan[k][1] == 100.0
-    hype = lambda seg: h[round((seg[1] + 1.6 - 100) / 20)]  # impact = third beat
-    pre, post = [hype(x) for x in plan[: k - 1]], [hype(x) for x in plan[k + 1:]]
+    nb = [round(d / 0.8) for _, _, d in plan]
+    assert nb[:k - 1] == sorted(nb[:k - 1], reverse=True) and nb[k + 1:] == sorted(nb[k + 1:], reverse=True)
+    assert min(nb[k + 1:]) == 2 and max(nb) == 4  # faster after the drop than before
+    impact = lambda i: plan[i][1] + (nb[i] - 2) * 0.8
+    hype = lambda i: h[round((impact(i) - 100) / 20)]
+    pre, post = [hype(i) for i in range(k - 1)], [hype(i) for i in range(k + 1, len(plan))]
     assert pre == sorted(pre) and post == sorted(post) and max(pre) < min(post)
 
 

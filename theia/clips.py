@@ -222,8 +222,8 @@ MIN_BEAT_S = 0.65  # songs faster than ~92 BPM are cut in half-time: slow, one b
 
 def plan_reel(scored: pd.DataFrame, beat_s: float, drop_s: float, target_s: float = 45.0
               ) -> tuple[list[tuple[str, float, float]], float]:
-    """(segments, lead_s). A segment is (set, source start_s, length_s), 4 beats long, cut so its
-    impact lands on its third beat. Intensity builds: weaker moments first, the best one hits
+    """(segments, lead_s). A segment is (set, source start_s, length_s), 2 to 4 beats long (shorter as
+    the reel builds), cut so its impact lands on its second-last beat. Intensity builds: weaker moments first, the best one hits
     exactly on the bass drop (lead_s into the song), then the strong ones, ending on the second best."""
     while beat_s < MIN_BEAT_S:
         beat_s *= 2
@@ -237,13 +237,23 @@ def plan_reel(scored: pd.DataFrame, beat_s: float, drop_s: float, target_s: floa
         if all(m[1] != k[1] or abs(m[2] - k[2]) > seg for k in kept):
             kept.append(m)
     (_, bset, best), rest = kept[0], kept[1:]
-    n = max(0, min(int(target_s / seg) - 2, len(rest)))  # the best moment takes two segments
-    rest = sorted(rest[:n], key=lambda m: m[0])  # weakest first
-    n_pre = min(round(0.4 * n), int(drop_s / seg) - 1)  # the song must have room for the build-up
-    at = lambda st, impact: (st, impact - 2 * beat_s, seg)
-    plan = [at(st, m) for _, st, m in rest[:n_pre]] + [(bset, best - seg, seg), (bset, best, seg)]
-    plan += [at(st, m) for _, st, m in rest[n_pre:]]
-    return plan, (n_pre + 1) * seg
+    at = lambda st, impact, nb: (st, impact - (nb - 2) * beat_s, nb * beat_s)  # impact on the second-last beat
+    # the cuts speed up as intensity builds: 4 beats, then 3 before the drop; 3, then 2 after it
+    n_pre, t_pre, nbs = 0, 0.0, []
+    while n_pre < len(rest) and t_pre < 0.4 * target_s:
+        nb = 4 if n_pre < 2 else 3
+        if t_pre + nb * beat_s + seg > drop_s:  # the song must have room for the build-up
+            break
+        nbs.append(nb)
+        t_pre += nb * beat_s
+        n_pre += 1
+    n_post = min(len(rest) - n_pre, max(0, int((target_s - t_pre - 2 * seg) / (2 * beat_s))))
+    chosen = sorted(rest[:n_pre + n_post], key=lambda m: m[0])  # strongest kept, weakest first
+    post_nb = [3 if i < max(1, n_post // 4) else 2 for i in range(n_post)]
+    plan = [at(st, m, nb) for (_, st, m), nb in zip(chosen[:n_pre], nbs)]
+    plan += [(bset, best - seg, seg), (bset, best, seg)]
+    plan += [at(st, m, nb) for (_, st, m), nb in zip(chosen[n_pre:], post_nb)]
+    return plan, t_pre + seg
 
 
 def make_reel(parts: list[dict], out: Path, seed: str, title: str, target_s: float = 45.0,
