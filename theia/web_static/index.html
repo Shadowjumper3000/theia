@@ -23,7 +23,7 @@ details.match>div{padding:0 14px 12px}details.rally{margin-left:8px}details.rall
 video{width:100%;max-width:640px;background:#000;display:block;margin:8px 0;border-radius:4px}
 .mut{color:var(--mut)}.bad{color:var(--bad)}.ok{color:var(--ok)}.hidden{display:none}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
 pre{background:#10141a;padding:8px;max-height:220px;overflow:auto;font-size:12px;white-space:pre-wrap;border-radius:4px}
-#stage{position:relative;max-width:760px}#stage video{max-width:none;margin:0}#ov{position:absolute;left:0;top:0;pointer-events:none}
+#stage{position:relative}.two{display:grid;gap:16px;align-items:start}.two .panel{margin:0}@media(min-width:900px){.two{grid-template-columns:minmax(0,3fr) minmax(0,2fr)}main{max-width:1200px}}#stage video{max-width:none;margin:0}#ov{position:absolute;left:0;top:0;pointer-events:none}
 #keys td{padding:4px 8px 4px 0}#keys button{width:100%;padding:8px 10px;text-align:left}#keys b{display:inline-block;min-width:1.4em;color:var(--acc)}#keys button.pred{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
 #add{position:absolute;right:16px;top:44px;z-index:5;width:min(420px,calc(100% - 32px));box-shadow:0 6px 20px #0008}
 #drawer{position:fixed;left:0;right:0;bottom:0;z-index:4;background:linear-gradient(180deg,#1f2630,#181e26);border-top:1px solid var(--line);max-height:50vh;overflow:auto;padding:8px 16px}
@@ -49,7 +49,7 @@ pre{background:#10141a;padding:8px;max-height:220px;overflow:auto;font-size:12px
  <div id="anabody"></div>
 </section>
 
-<section id="lab" class="hidden">
+<section id="lab" class="hidden"><div class="two">
  <div class="panel"><h2>Candidate</h2><div class="in">
   <div id="lhead"></div><div id="leval" class="mut" style="margin:4px 0 8px"></div>
   <div id="stage"><video id="lv" muted playsinline controls></video><canvas id="ov"></canvas></div>
@@ -61,7 +61,7 @@ pre{background:#10141a;padding:8px;max-height:220px;overflow:auto;font-size:12px
   <p class="mut" style="margin:6px 0 0">Press the key shown on a button (the outlined one is the model's guess). Space replays, backspace undoes.
   Candidates are ordered by where the image model and the ball-path model disagree, then by how unsure the model is.</p>
  </div></div>
-</section>
+</div></section>
 </main>
 <div id="drawer" class="hidden"><table id="jobt"></table><pre id="joblog" class="hidden"></pre></div>
 <script>
