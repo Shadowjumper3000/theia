@@ -186,6 +186,8 @@ class ActionModel:
                             "img_action": names[p_img.argmax(1)], "traj_action": names[p_traj.argmax(1)],
                             "disagree": (p_img.argmax(1) != p_traj.argmax(1)) & (p_img.max(1) >= SURE) & (p_traj.max(1) >= SURE),
                             "uncertainty": 1 - pa.max(1)})
+        for i, c in enumerate(self.classes):  # every class probability, for decoders that want more than the argmax
+            out[f"p_{c}"] = pa[:, i]
         touch = pa[:, [self.classes.index(a) if a in self.classes else 0 for a in TOUCHES]]
         return out, touch / touch.sum(1, keepdims=True).clip(1e-9)
 
@@ -334,6 +336,9 @@ def decode_touches(pred: pd.DataFrame, touch_p: np.ndarray, fps: float, gap_s: f
     return t
 
 
+MIN_DIG_RALLY_TOUCHES = 3
+
+
 def rallies_from_touches(touches: pd.DataFrame, fps: float, points: pd.DataFrame | None = None,
                          max_gap_s: float = 90.0) -> list:
     """Ball-only rallies (no calibration, no player identity: credits go to the team).
@@ -347,12 +352,13 @@ def rallies_from_touches(touches: pd.DataFrame, fps: float, points: pd.DataFrame
     rallies = []
     for _, g in touches.groupby("rally_seq"):
         first, team = g.decoded.iloc[0], g.decoded_team.iloc[0]
-        if first not in ("serve", "reception"):
+        # a long group that opens with a dig is a rally whose serve (and reception) went undetected: the digging team received
+        if first not in ("serve", "reception") and not (first == "dig" and len(g) >= MIN_DIG_RALLY_TOUCHES):
             continue
         serving = team if first == "serve" else other(team)
         ts = [Touch(int(r.frame), r.decoded_team, r.decoded_team, (float("nan"), float("nan")), r.decoded)
               for r in g.itertuples()]
-        if first == "reception":
+        if first != "serve":
             ts.insert(0, Touch(ts[0].frame, serving, serving, ts[0].court_xy, "serve"))
         rallies.append(Rally(len(rallies) + 1, serving, ts, int(g.frame.iloc[0]), int(g.frame.iloc[-1]), "ball"))
     for r, nxt in zip(rallies, rallies[1:] + [None]):
