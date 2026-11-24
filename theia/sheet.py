@@ -109,6 +109,13 @@ def align_timed(points: str, first: str, rallies: list[dict]) -> list[tuple[str,
     return out + [("missing", k, None) for k in range(i, n)] + [("extra", None, k) for k in range(j, m)]
 
 
+def confident(al: list[tuple]) -> set[int]:
+    """Indices into the alignment of exact matches that sit next to another exact match (consecutive points and
+    rallies). One lone match in a badly detected stretch can be chance; a run of two or more is not."""
+    ok = lambda k, di: 0 <= k + di < len(al) and al[k + di][0] == "match" and al[k + di][1] == al[k][1] + di and al[k + di][2] == al[k][2] + di
+    return {k for k, a in enumerate(al) if a[0] == "match" and (ok(k, -1) or ok(k, 1))}
+
+
 def compare(mid: str, rallies: list[dict]) -> dict:
     """Per video: sheet points vs counted rallies. {sets: [...summary], rallies: {match rally n: status}}"""
     sh = get(mid)
@@ -132,7 +139,19 @@ def compare(mid: str, rallies: list[dict]) -> dict:
                 status[rs[j]["n"]] = {"status": st} if i is None else {
                     "status": st, "point": i + 1, "serve": srv[i], "win": pts[i], "score": score[i]}
         cnt = lambda s: sum(1 for x in al if x[0] == s)
-        res.append({"set": sid, "sheet_points": len(pts), "rallies": len(rs), "match": cnt("match"),
+        look = []  # for the review list: sheet points without a rally (with the video window to look in) and rallies not on the sheet
+        for q, (st, i, j) in enumerate(al):
+            if st == "missing":
+                prev = next((al[z][2] for z in range(q - 1, -1, -1) if al[z][2] is not None), None)
+                nxt = next((al[z][2] for z in range(q + 1, len(al)) if al[z][2] is not None), None)
+                look.append({"kind": "missing", "point": i + 1, "score": score[i], "serve": srv[i], "win": pts[i],
+                             "from_s": rs[prev]["end_s"] if prev is not None else 0.0, "to_s": rs[nxt]["start_s"] if nxt is not None else None})
+            elif st == "extra":
+                look.append({"kind": "extra", "rally": rs[j]["n"], "from_s": rs[j]["start_s"], "to_s": rs[j]["end_s"]})
+            elif st == "mismatch":
+                look.append({"kind": "mismatch", "rally": rs[j]["n"], "point": i + 1, "serve": srv[i], "win": pts[i],
+                             "from_s": rs[j]["start_s"], "to_s": rs[j]["end_s"]})
+        res.append({"set": sid, "look": look, "sheet_points": len(pts), "rallies": len(rs), "match": cnt("match"),
                     "mismatch": cnt("mismatch"), "missing": cnt("missing"), "extra": cnt("extra"),
                     "agree": round(cnt("match") / max(1, len(pts)), 2)})
     return {"sets": res, "rallies": status}
@@ -238,7 +257,8 @@ def read_digital(req: Request, mid: str):
         d = parse(p)
     except ValueError as e:
         raise HTTPException(422, str(e))
-    return {"ok": True, "teams": d["teams"], "date": d["date"], "warnings": apply(mid, d)}
+    warn = apply(mid, d)
+    return {"ok": True, "teams": d["teams"], "date": d["date"], "warnings": warn, "fixed": apply_sheet(mid)}
 
 
 def sheet_winners(mid: str, k: int, rallies: list[dict]) -> list[str | None]:
@@ -248,8 +268,57 @@ def sheet_winners(mid: str, k: int, rallies: list[dict]) -> list[str | None]:
     if not sh or not sh["data"] or k >= len(sh["data"]["sets"]) or not sh["data"]["sets"][k]["points"]:
         return [None] * len(rallies)
     s = sh["data"]["sets"][k]
-    out = [None] * len(rallies)
-    for st, i, j in align_timed(s["points"], s.get("first", "A"), rallies):
-        if i is not None and j is not None:
-            out[j] = s["points"][i]
+    out, al = [None] * len(rallies), align_timed(s["points"], s.get("first", "A"), rallies)
+    for q in confident(al):  # only runs of exact matches: a lone match can be chance and would put a lost rally in a reel
+        out[al[q][2]] = s["points"][al[q][1]]
     return out
+
+
+def apply_sheet(mid: str) -> dict:
+    """The scoresheet is the truth: where the analysis has a rally in the right place (next to rallies that match
+    exactly) but the wrong server or winner, set the sheet's values as a fix. Everything else (points the analysis
+    never found, rallies not on the sheet, mismatches in badly detected stretches) is only listed, in
+    output/web/review_<set>.md, for a person to look at. Returns per set what was fixed and listed."""
+    import pandas as pd
+
+    from . import fixes, web
+
+    sh = get(mid)
+    if not sh or not sh["data"]:
+        raise HTTPException(400, "no scoresheet data")
+    out, mm = {}, lambda t: f"{int(t // 60)}:{int(t % 60):02d}"
+    for k, sid in enumerate(sets_of(mid)):
+        d = sh["data"]["sets"][k] if k < len(sh["data"]["sets"]) else None
+        rp = home() / "output" / "web" / f"{sid}_ball_rallies.csv"
+        if not d or not d["points"] or not rp.exists():
+            continue
+        R = pd.read_csv(rp)  # detection as it came out, not with earlier fixes
+        rs = [{"start_s": x.start_s, "end_s": x.end_s, "serving_team": x.serving_team,
+               "winner": x.winner if isinstance(x.winner, str) else "x", "n": int(x.rally), "touches": int(x.touches)} for x in R.itertuples()]
+        al = align_timed(d["points"], d.get("first", "A"), rs)
+        srv, fixed, later = serving(d["points"], d.get("first", "A")), 0, []
+        near_match = lambda q, di: 0 <= q + di < len(al) and al[q + di][0] == "match" and al[q + di][1] == al[q][1] + di and al[q + di][2] == al[q][2] + di
+        for q, (st, i, j) in enumerate(al):
+            if st == "mismatch" and (near_match(q, -1) or near_match(q, 1)):
+                fixes.save(sid, rs[j]["start_s"], {"serving_team": srv[i], "winner": d["points"][i], "source": "sheet"})
+                fixed += 1
+            elif st != "match":
+                later.append((st, i, j))
+        lines = [f"# {web.set_label(sid)}: analysis against the scoresheet\n", f"{len(d['points'])} sheet points ({d['score_A']}-{d['score_B']}), {len(rs)} rallies detected. "
+                 f"{sum(1 for a in al if a[0] == 'match')} match exactly, {fixed} fixed from the sheet, {len(later)} left for a person.\n"]
+        for st, i, j in later:
+            if st == "missing":
+                lines.append(f"- point {i + 1} ({srv[i]} served, {d['points'][i]} won): no rally detected")
+            elif st == "extra":
+                lines.append(f"- rally {rs[j]['n']} at {mm(rs[j]['start_s'])} ({rs[j]['touches']} touches): not on the sheet")
+            else:
+                lines.append(f"- rally {rs[j]['n']} at {mm(rs[j]['start_s'])}: analysis says serve {rs[j]['serving_team']} won {rs[j]['winner']}, point {i + 1} says serve {srv[i]} won {d['points'][i]}")
+        (home() / "output" / "web" / f"review_{sid}.md").write_text("\n".join(lines) + "\n")
+        out[sid] = {"fixed": fixed, "left": len(later), "points": len(d["points"]), "rallies": len(rs)}
+    return out
+
+
+@router.post("/api/matches/{mid}/scoresheet/fix")
+def fix_from_sheet(req: Request, mid: str):
+    need(req, "admin", "coach")
+    return apply_sheet(mid)

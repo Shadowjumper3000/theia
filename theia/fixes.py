@@ -30,7 +30,7 @@ def save(sid: str, start_s: float, patch: dict | None) -> None:
         f.pop(key(start_s), None)
     else:
         cur = f.setdefault(key(start_s), {})
-        cur.update({k: v for k, v in patch.items() if k in ("winner", "serving_team", "ignore")})
+        cur.update({k: v for k, v in patch.items() if k in ("winner", "serving_team", "ignore", "source")})
     _path(sid).parent.mkdir(parents=True, exist_ok=True)
     _path(sid).write_text(json.dumps(f, indent=1))
 
