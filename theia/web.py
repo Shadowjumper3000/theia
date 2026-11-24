@@ -595,6 +595,11 @@ def api_matches():
             v["after_end"] = len(full) - end - 1 if end is not None else 0
             v["review"] = (f"counted {v['score_A']}-{v['score_B']}; a set ends at {target} with a two-point lead"
                            if v["analysed"] and not legal_score(v["score_A"], v["score_B"], target) else None)
+        sd = ((sheet.get(mid) or {}).get("data") or {}).get("sets", [])
+        for i, v in enumerate(videos):  # the scoresheet's result beats the rally count
+            if i < len(sd) and sd[i]["score_A"] is not None:
+                v["sheet"] = [sd[i]["score_A"], sd[i]["score_B"]]
+                v["review"] = None if legal_score(*v["sheet"], set_target(i + 1)) else f"sheet says {v['sheet'][0]}-{v['sheet'][1]}"
         for v in videos:  # winner by rally count, to compare with the real result
             v["counted"] = ("A" if v["score_A"] > v["score_B"] else "B" if v["score_B"] > v["score_A"] else None) if v["analysed"] else None
         won = [v["actual"] for v in videos if v["actual"]]

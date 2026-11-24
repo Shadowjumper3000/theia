@@ -82,11 +82,11 @@ function renderMatches(){const list=matches.filter(m=>!q||(m.name+' '+m.teams.A+
   <div id="mb_${m.id}"></div></details>`).join('')}</div>`:'<p class="mut">No matches yet. Add videos with a match name, or tag the untagged ones.</p>';
  list.forEach(m=>{if(open.has(m.id))openMatch(m.id)})}
 function matchSummary(m){return `<b>${m.name}</b>, ${m.games_decided?`${m.teams.A} ${m.games_A} : ${m.games_B} ${m.teams.B}`:'result not entered'}
-   <span class="mut">(rallies counted ${m.score_A} - ${m.score_B})</span>${m.to_review||m.rallies_to_review?` <span class="bad">${[m.to_review?m.to_review+' sets':'',m.rallies_to_review?m.rallies_to_review+' rallies':''].filter(Boolean).join(', ')} to review</span>`:''}`}
+   <span class="mut">(analysis counted ${m.score_A} - ${m.score_B})</span>${m.to_review||m.rallies_to_review?` <span class="bad">${[m.to_review?m.to_review+' sets':'',m.rallies_to_review?m.rallies_to_review+' rallies':''].filter(Boolean).join(', ')} to review</span>`:''}`}
 function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b.dataset.done)return;b.dataset.done=1;
  const opt=(v,k)=>`<option value="${k}"${v.actual==k?' selected':''}>${m.teams[k]}</option>`,st=v=>sets.find(s=>s.id==v.id)||{};
  b.innerHTML=`<table><tr><th>Set</th><th>Counted</th><th>Won by</th><th>Check</th><th>Range (s)</th><th></th></tr>${m.videos.map(v=>`<tr><td>${v.label.split(' - ').pop()}</td>
-  <td>${v.analysed?v.score_A+' - '+v.score_B:'not analysed'}</td>
+  <td>${v.sheet?`<b>${v.sheet[0]} - ${v.sheet[1]}</b> <span class="mut">sheet${v.analysed?', analysis '+v.score_A+' - '+v.score_B:''}</span>`:v.analysed?v.score_A+' - '+v.score_B:'not analysed'}</td>
   <td><select onchange="put('/sets/${v.id}/winner',{winner:this.value}).then(loadMatches)"><option value="">?</option>${opt(v,'A')}${opt(v,'B')}</select></td>
   <td>${v.after_end?`<div class="bad">${v.after_end} rallies after the set's last point, check them</div>`:''}${v.review?`<span class="bad">${v.review}</span>`:v.actual&&v.counted&&v.actual!=v.counted?`<span class="bad">analysis says ${T(m,v.counted)}</span>`:v.actual&&v.counted?'<span class="ok">agrees</span>':''}</td>
   <td>${rangeCells(st(v))}</td><td><button onclick="watchSet('${m.id}','${v.id}',0)">Watch</button> <button onclick="run('${v.id}')">Run</button> <a href="/api/sets/${v.id}/xlsx" style="color:var(--acc)">xlsx</a>
@@ -114,7 +114,7 @@ function rallyHtml(m,r){const part=m.videos.find(v=>v.id==r.set).label.split(' -
   ${r.winner?'point '+T(m,r.winner):'undecided'} <span class="mut">(${r.score_A} - ${r.score_B})</span>${r.review.length?` <span class="bad">review: ${r.review.join(', ')}</span>`:''}${r.sheet&&r.sheet!='match'?` <span class="bad">scoresheet: ${r.sheet}</span>`:r.sheet?' <span class="ok">on scoresheet</span>':''}</summary>
   <div class="rv"></div>
   <div class="panel" style="margin:8px 0"><h2>${r.review.length||r.sheet&&r.sheet!='match'||r.ignore||r.fixed?'Check this rally':'Fix this rally'}${r.fixed?' (fixed by hand)':''}${r.ignore?' (not a rally)':''}</h2><div class="in">
-   ${sh?`<p style="margin:0 0 6px">Scoresheet point ${sh.point} (${sh.score[0]}-${sh.score[1]}): ${tn(sh.serve)} served, ${tn(sh.win)} won.
+   ${sh&&sh.point?`<p style="margin:0 0 6px">Scoresheet point ${sh.point} (${sh.score[0]}-${sh.score[1]}): ${tn(sh.serve)} served, ${tn(sh.win)} won.
      ${sh.serve!=r.serving_team||sh.win!=r.winner?`<button class="go" onclick="fixRally('${mid}',${r.n},{serving_team:'${sh.serve}',winner:'${sh.win}'})">Use the sheet</button>`:'<span class="ok">agrees</span>'}</p>`:(r.sheet=='extra'?'<p class="bad" style="margin:0 0 6px">Not on the scoresheet: probably not a real rally.</p>':'')}
    <div class="row">Served by <button onclick="fixRally('${mid}',${r.n},{serving_team:'A'})">${tn('A')}</button><button onclick="fixRally('${mid}',${r.n},{serving_team:'B'})">${tn('B')}</button>
     Point to <button onclick="fixRally('${mid}',${r.n},{winner:'A'})">${tn('A')}</button><button onclick="fixRally('${mid}',${r.n},{winner:'B'})">${tn('B')}</button>
