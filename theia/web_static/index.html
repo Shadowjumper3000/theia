@@ -14,7 +14,7 @@
 <main>
 <section id="lib">
  <input id="q" placeholder="Search matches" style="width:100%;max-width:340px;margin-bottom:12px" oninput="q=this.value.toLowerCase();renderMatches();refresh()">
- <label class="mut" style="display:block;margin:-4px 0 10px"><input type="checkbox" onchange="editMode=this.checked;renderMatches()"> Edit mode (unlocks the winner dropdowns)</label>
+ <label class="mut" style="display:block;margin:-4px 0 10px"><input type="checkbox" onchange="editMode=this.checked;renderMatches()"> Edit mode (winner, range, run, untag)</label>
  <div id="matches"></div>
  <div id="untagged"></div>
 </section>
@@ -83,17 +83,18 @@ function renderMatches(){const list=matches.filter(m=>!q||(m.name+' '+m.teams.A+
   <div id="mb_${m.id}"></div></details>`).join('')}</div>`:'<p class="mut">No matches yet. Add videos with a match name, or tag the untagged ones.</p>';
  list.forEach(m=>{if(open.has(m.id))openMatch(m.id)})}
 let editMode=false;
-const editable=v=>editMode||!v.actual||(v.counted&&v.actual!=v.counted);
 function matchSummary(m){return `<b>${m.name}</b>, ${m.games_decided?`${m.teams.A} ${m.games_A} : ${m.games_B} ${m.teams.B}`:'result not entered'}
    <span class="mut">(analysis counted ${m.score_A} - ${m.score_B})</span>${m.to_review||m.rallies_to_review?` <span class="bad">${[m.to_review?m.to_review+' sets':'',m.rallies_to_review?m.rallies_to_review+' rallies':''].filter(Boolean).join(', ')} to review</span>`:''}`}
 function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b.dataset.done)return;b.dataset.done=1;
  const opt=(v,k)=>`<option value="${k}"${v.actual==k?' selected':''}>${m.teams[k]}</option>`,st=v=>sets.find(s=>s.id==v.id)||{};
- b.innerHTML=`<table><tr><th>Set</th><th>Counted</th><th>Won by</th><th>Check</th><th>Range (s)</th><th></th></tr>${m.videos.map(v=>`<tr><td>${v.label.split(' - ').pop()}</td>
-  <td>${v.sheet?`<b>${v.sheet[0]} - ${v.sheet[1]}</b> <span class="mut">sheet${v.analysed?', analysis '+v.score_A+' - '+v.score_B:''}</span>`:v.analysed?v.score_A+' - '+v.score_B:'not analysed'}</td>
-  <td><select ${editable(v)?'':'disabled title="Locked: turn on edit mode to change"'} onchange="put('/sets/${v.id}/winner',{winner:this.value}).then(loadMatches)"><option value="">?</option>${opt(v,'A')}${opt(v,'B')}</select></td>
-  <td>${v.after_end?`<div class="bad">${v.after_end} rallies after the set's last point, check them</div>`:''}${v.review?`<span class="bad">${v.review}</span>`:v.actual&&v.counted&&v.actual!=v.counted?`<span class="bad">analysis says ${T(m,v.counted)}</span>`:v.actual&&v.counted?'<span class="ok">agrees</span>':''}</td>
-  <td>${rangeCells(st(v))}</td><td><button onclick="watchSet('${m.id}','${v.id}',0)">Watch</button> <button onclick="run('${v.id}')">Run</button> <a href="/api/sets/${v.id}/xlsx" style="color:var(--acc)">xlsx</a>
-   <button title="Remove from this match" onclick="put('/sets/${v.id}/match',{title:''}).then(()=>{loadMatches();refresh()})">Untag</button></td></tr>`).join('')}</table>
+ const E=editMode,chk=v=>(v.after_end?`<div class="bad">${v.after_end} rallies after the set's last point, check them</div>`:'')+(v.review?`<span class="bad">${v.review}</span>`:v.actual&&v.counted&&v.actual!=v.counted?`<span class="bad">analysis says ${T(m,v.counted)}</span>`:'');
+ b.innerHTML=`<table><tr><th>Set</th><th>Winner</th><th>Count</th><th>Check</th>${E?'<th>Won by</th><th>Range (s)</th>':''}<th></th></tr>${m.videos.map(v=>`<tr><td>${v.label.split(' - ').pop()}</td>
+  <td>${v.actual?T(m,v.actual):v.counted?T(m,v.counted)+' <span class="mut">(analysis)</span>':'?'}</td>
+  <td>${v.sheet?`<b>${v.sheet[0]} - ${v.sheet[1]}</b>${v.analysed?` <span class="mut">analysis ${v.score_A} - ${v.score_B}</span>`:''}`:v.analysed?v.score_A+' - '+v.score_B:'not analysed'}</td>
+  <td>${chk(v)}</td>
+  ${E?`<td><select onchange="put('/sets/${v.id}/winner',{winner:this.value}).then(loadMatches)"><option value="">?</option>${opt(v,'A')}${opt(v,'B')}</select></td><td>${rangeCells(st(v))}</td>`:''}
+  <td><button onclick="watchSet('${m.id}','${v.id}',0)">Watch</button>${E?` <button onclick="run('${v.id}')">Run</button> <a href="/api/sets/${v.id}/xlsx" style="color:var(--acc)">xlsx</a>
+   <button title="Remove from this match" onclick="put('/sets/${v.id}/match',{title:''}).then(()=>{loadMatches();refresh()})">Untag</button>`:''}</td></tr>`).join('')}</table>
   <div id="fp_${m.id}"></div>
   <div id="ss_${m.id}"></div>
   <div class="row"><button class="go" onclick="shareDlg({kind:'match',match:'${m.id}'},'this match')">Share match</button><button onclick="post('/sets/${m.first_set}/reel')">${m.reel?'New reel':'Make reel'}</button><button onclick="post('/sets/${m.first_set}/clips')">Re-cut highlights</button></div>
