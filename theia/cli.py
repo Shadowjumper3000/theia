@@ -359,7 +359,7 @@ def cmd_actions(args):
         sp = game.set(sid)
         cands = pd.read_csv(sp.work / "candidates.csv").drop_duplicates("frame")[["frame", "image_xy"]]
         pred, _ = model.predict(inputs[sid]["frames"], inputs[sid]["img"], inputs[sid]["traj"], adjust=s.action_prior_strength)
-        pred[["frame", "action", "action_p", "p_a", "img_action", "traj_action", "disagree", "uncertainty"]].to_csv(sp.work / "uncertainty.csv", index=False)
+        pred[["frame", "action", "action_p", "p_a", "p_touch", "p_serve", "img_action", "traj_action", "disagree", "uncertainty"]].to_csv(sp.work / "uncertainty.csv", index=False)
         touches = touches.merge(pred[["frame", "disagree", "uncertainty"]], on="frame", how="left")
         touches = touches.merge(cands, on="frame", how="left").assign(time_s=(touches.frame / fps).round(2))
         touches.to_csv(sp.out("ball_touches.csv"), index=False)
@@ -425,7 +425,8 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
                 continue
             mine = player_touches(P, pd.read_csv(t), player[0]).time_s.to_numpy()
             live = live[[bool(((mine >= x.start_s - 0.3) & (mine <= x.end_s + 0.3)).any()) for x in live.itertuples()]]
-        parts.append({"set": sid, "video": game.video_for(sid), "meta": json.loads((sp.work / "meta.json").read_text()),
+        parts.append({"set": sid, "reject_times": [x["time_s"] for x in fixes.rejected(mid) if x["set"] == sid],
+                      "video": game.video_for(sid), "meta": json.loads((sp.work / "meta.json").read_text()),
                       "rallies": live, "rally_total": total, "touches": pd.read_csv(t), "player_times": mine if player else None,
                       "cands": pd.read_csv(sp.work / "candidates.csv"), "balls": pd.read_csv(sp.work / "balls_vballnet.csv")})
     m = game.load().get("matches", {}).get(mid, {})

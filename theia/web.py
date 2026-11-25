@@ -609,7 +609,7 @@ def match_rallies(mid: str) -> list[dict]:
             rows.append({"n": int(r.rally) + offset, "set": sid, "rally": int(r.rally), "start_s": float(r.start_s),
                          "end_s": float(r.end_s), "serving_team": r.serving_team, "touches": int(r.touches),
                          "sequence": r.sequence, "winner": r.winner if r.winner in score else None, "end": r.end,
-                         "review": why[i], "next_start_s": nxt, "ignore": bool(r.ignore), "fixed": bool(r.fixed), "reviewed": bool(r.reviewed),
+                         "review": why[i], "next_start_s": nxt, "ignore": bool(r.ignore), "fixed": bool(r.fixed), "reviewed": bool(r.reviewed), "added": bool(r.added),
                          "score_A": score["A"], "score_B": score["B"],
                          "clip_a": max(0.0, float(r.start_s) - 4.0), "fps": fps,
                          "touch_list": touch_entries(t, H, int((r.start_s - 1) * fps),
@@ -633,7 +633,7 @@ def api_matches():
         videos = []
         for sid in sets:
             rs = [r for r in rallies if r["set"] == sid]
-            videos.append({"id": sid, "label": set_label(sid), "analysed": bool(rs), "rallies": len(rs),
+            videos.append({"id": sid, "label": set_label(sid), "analysed": bool(rs), "rallies": sum(1 for r in rs if not r["ignore"]),
                            "actual": g.set_config(sid).get("winner"), "flags": sum(1 for r in rs if r["flag"]),
                            "score_A": rs[-1]["score_A"] if rs else None, "score_B": rs[-1]["score_B"] if rs else None})
         prev = {"A": 0, "B": 0}
@@ -659,7 +659,7 @@ def api_matches():
         won = [v["actual"] for v in videos if v["actual"]]
         names = team_names(sets[0])
         res.append({"id": mid, "games_A": won.count("A"), "games_B": won.count("B"), "games_decided": len(won), "to_review": sum(1 for v in videos if v["review"]), "rallies_to_review": sum(1 for r in rallies if r["flag"]), "name": match_name(mid), "title": m.get("title", mid), "date": m.get("date"), "teams": names,
-                    "videos": videos, "rallies": len(rallies),
+                    "videos": videos, "rallies": sum(1 for r in rallies if not r["ignore"]),
                     "score_A": rallies[-1]["score_A"] if rallies else 0, "score_B": rallies[-1]["score_B"] if rallies else 0,
                     "reel": (out / f"{mid}_reel.mp4").exists(), "clips": read_csv(out / f"{mid}_clips" / "clips.csv"),
                     "first_set": sets[0]})
@@ -677,7 +677,9 @@ def with_flags(mid: str, rows: list[dict]) -> list[dict]:
     out = []
     for r in rows:
         info = st.get(r["n"])
-        if r["set"] in covered:
+        if r["added"]:
+            why = "added from the scoresheet: check the video time"
+        elif r["set"] in covered:
             why = {"mismatch": "does not agree with the scoresheet", "extra": "not on the scoresheet"}.get((info or {}).get("status"))
         else:
             why = "; ".join(r["review"]) or None
@@ -822,8 +824,11 @@ def api_highlights(mid: str):
     out = home() / "output" / GAME_ID
     nums, names = shirt_numbers(mid)
     res = []
+    bad = fixes.rejected(mid)
     for c in read_csv(out / f"{mid}_clips" / "clips.csv"):
         sid, pk = c["set"], float(c["peak_s"])
+        if any(x["set"] == sid and abs(x["time_s"] - pk) < 0.5 for x in bad):
+            continue
         tp = out / f"{sid}_ball_touches.csv"
         fps = json.loads((game().set(sid).work / "meta.json").read_text())["fps"]
         T = pd.read_csv(tp) if tp.exists() else pd.DataFrame(columns=["frame", "decoded", "decoded_team"])
@@ -840,6 +845,16 @@ def api_highlights(mid: str):
         res.append({"file": c["file"], "rally": c["match_rally"], "type": kind, "numbers": who,
                     "players": [{"number": n, "name": names.get(n)} for n in who]})
     return res
+
+
+@app.post("/api/matches/{mid}/highlights/{name}/reject")
+def api_reject_highlight(mid: str, name: str):
+    """This clip is not the near team's attack: never use that moment in clips or reels (takes effect on the next cut)."""
+    c = next((x for x in read_csv(home() / "output" / GAME_ID / f"{mid}_clips" / "clips.csv") if x["file"] == name), None)
+    if c is None or not re.fullmatch(r"[\w.-]+", mid):
+        raise HTTPException(404)
+    fixes.reject(mid, c["set"], float(c["peak_s"]))
+    return {"ok": True}
 
 
 @app.get("/api/matches/{mid}/reel")
