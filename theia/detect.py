@@ -48,6 +48,29 @@ def load_model(weights: str, device: str, frame_hw: tuple[int, int], imgsz: int,
     return YOLO(str(ov_dir), task=task), shape
 
 
+class PersonTracker:
+    """ByteTrack from ultralytics over person boxes. `fps` is the rate update() is called at, `buffer_s` how long a
+    lost player keeps their id, `match` the largest cost (1 - IoU x confidence) that still joins box and track."""
+
+    def __init__(self, fps: float, activation: float, buffer_s: float = 2.0, match: float = 0.8):
+        from types import SimpleNamespace
+
+        from ultralytics.trackers.byte_tracker import BYTETracker
+
+        self.tracker = BYTETracker(SimpleNamespace(
+            track_high_thresh=activation, track_low_thresh=0.1, new_track_thresh=activation + 0.1,
+            track_buffer=int(fps * buffer_s), match_thresh=match, fuse_score=True))
+
+    def update(self, xyxy: np.ndarray, conf: np.ndarray) -> list[tuple[np.ndarray, int, float]]:
+        """(detected box, track id, confidence) of every box that belongs to a track in this frame."""
+        from ultralytics.engine.results import Boxes
+
+        data = np.column_stack([xyxy, conf, np.zeros(len(conf))]).astype(np.float32).reshape(-1, 6)
+        out = self.tracker.update(Boxes(data, (1, 1)))  # the image size is only needed for normalised boxes
+        # columns x1 y1 x2 y2 id conf cls idx; idx points back at the detection (the box in `out` is the filtered one)
+        return [(xyxy[int(r[7])], int(r[4]), float(r[5])) for r in out]
+
+
 def far_band(court, W: int, H: int) -> tuple[int, int, int, int] | None:
     """Image rectangle covering the far half of the court plus the players standing in it.
 
@@ -127,11 +150,7 @@ def detect_video(
         band_sz = int(min(1920, np.ceil(max(bx1 - bx0, by1 - by0) * s.far_band_scale / 32) * 32))
         band_model, band_imgsz = load_model(s.weights, device, (by1 - by0, bx1 - bx0), band_sz)
         print(f"far-court band {band} upscaled to {band_imgsz}")
-    tracker = sv.ByteTrack(
-        track_activation_threshold=s.person_conf,
-        lost_track_buffer=int(fps * 2),
-        frame_rate=int(round(fps)),
-    )
+    tracker = PersonTracker(fps, s.person_conf)
     reader = JerseyReader(s.ocr_backend) if ocr else None
     encoder = AppearanceEncoder()
 
@@ -171,8 +190,7 @@ def detect_video(
 
     def record(f, frame, det, cands):
         persons = det[(det.class_id == COCO_PERSON) & (det.confidence >= s.person_conf)]
-        tracked = tracker.update_with_detections(persons)
-        rows = list(zip(tracked.xyxy, tracked.tracker_id, tracked.confidence))
+        rows = tracker.update(persons.xyxy, persons.confidence)
         for box, tid, c in rows:
             people.append((f, int(tid), *map(float, box), float(c)))
         # appearance samples for offline identity linking

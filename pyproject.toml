@@ -10,6 +10,7 @@ dependencies = [
     "opencv-python",
     "ultralytics",
     "supervision",
+    "lap>=0.5.12",       # assignment step of the ultralytics ByteTrack tracker
     "easyocr",
     "scikit-learn",
     "scipy",
