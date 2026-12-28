@@ -81,6 +81,7 @@ class Settings:
     pose_window_s: float = 0.3  # run pose this long around each candidate contact
 
     # --- ball ---
+    ball_fps: float = 10.0  # frames per second the ball network looks at; positions between are interpolated
     ball_acquire_conf: float = 0.25
     ball_gate: float = 0.08  # max jump from prediction, fraction of frame height per frame
     ball_max_gap_s: float = 0.3  # interpolate across gaps up to this long

@@ -90,6 +90,9 @@ theia actions 2026-09-27_match --holdout       # honest numbers: each set predic
 - A rally grammar (serve > reception > set > attack > block/dig ...) decodes action **and**
   team together. That lifts team accuracy from 83% to 90%.
 - A rally's winner is the team that serves next.
+- Team A is the near side. If your team changes sides, give each set in `input/<game>/game.json`
+  the times (seconds) it plays on the far side, e.g. `"far": [[510, 99999]]`; then A is your team
+  in every output.
 - Training data is every labelled set of the game: hand labels
   (`input/<game>/<set>_touch_labels.csv`) plus contact-sheet labels
   (`work/<game>/<set>/labelsheets/ai_labels*.csv`).

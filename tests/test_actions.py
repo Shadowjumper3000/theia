@@ -76,3 +76,31 @@ def test_prior_strength_zero_keeps_more_touches_than_full_correction():
     full, _ = prior_adjust(p, strength=1.0)
     none, _ = prior_adjust(p, strength=0.0)  # strength 0 leaves the classifier as trained
     assert (none[:, 1] < 0.5).sum() > (full[:, 1] < 0.5).sum()
+
+
+def test_our_team_is_a_swaps_only_while_far():
+    import pandas as pd
+    from theia.actions import our_team_is_a
+
+    t = pd.DataFrame({"frame": [0, 300, 600], "decoded_team": ["A", "A", "B"], "p_a": [0.9, 0.9, 0.2]})
+    o = our_team_is_a(t, "decoded_team", 30.0, [[10, 99]])
+    assert list(o.decoded_team) == ["A", "B", "A"]
+    assert o.p_a.round(2).tolist() == [0.9, 0.1, 0.8]
+    assert our_team_is_a(t, "decoded_team", 30.0, []).equals(t)
+
+
+def test_fill_stride_bridges_only_neighbouring_samples():
+    import pandas as pd
+    from theia.vballnet import fill_stride
+
+    b = pd.DataFrame({"frame": [0, 3, 9], "x": [0.0, 30.0, 90.0], "y": [0.0, 3.0, 9.0], "conf": [1.0, 1.0, 1.0]})
+    o = fill_stride(b, 3)
+    assert o.frame.tolist() == [0, 1, 2, 3, 9]
+    assert o.x.round(2).tolist() == [0, 10, 20, 30, 90]
+    assert fill_stride(b, 1).equals(b)
+
+
+def test_render_imports_without_the_player_pipeline():
+    from theia.render import render_actions
+
+    assert callable(render_actions)

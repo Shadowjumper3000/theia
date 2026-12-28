@@ -149,7 +149,7 @@ def stage_ball(args, set_id: str):
 
     game, sp, cfg, court, s = _set_context(args, set_id)
     meta = json.loads((sp.work / "meta.json").read_text())
-    detect_ball(game.video_for(set_id), sp.work / "balls_vballnet.csv", meta["start"], meta["end"])
+    detect_ball(game.video_for(set_id), sp.work / "balls_vballnet.csv", meta["start"], meta["end"], sample_fps=s.ball_fps)
 
 
 def stage_numbers(args, set_id: str):
@@ -266,7 +266,7 @@ def stage_candidates(args, set_id: str):
     start, end = cfg["start"], cfg["end"] or total
     balls_csv = sp.work / "balls_vballnet.csv"
     if not balls_csv.exists():
-        detect_ball(video, balls_csv, start, end, threads=args.threads)
+        detect_ball(video, balls_csv, start, end, threads=args.threads, sample_fps=s.ball_fps)
     ball = build_ball_track(pd.read_csv(balls_csv), start, end, H, fps, s)
     # a lower bar than analyze's contacts: the action classifier weeds out non-touches well,
     # a touch without a candidate is lost for good
@@ -374,7 +374,8 @@ def cmd_actions(args):
             from .render import render_actions
 
             video = render_actions(game.video_for(sid), inputs[sid]["meta"], touches, log,
-                                   pd.read_csv(sp.work / "balls_vballnet.csv"), sp.out("ball_actions.mp4"))
+                                   pd.read_csv(sp.work / "balls_vballnet.csv"), sp.out("ball_actions.mp4"),
+                                   players=pd.read_csv(sp.out("ball_players.csv")) if sp.out("ball_players.csv").exists() else None)
             print(f"[{sid}] video -> {video}")
 
 
