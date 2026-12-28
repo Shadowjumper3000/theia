@@ -4,7 +4,7 @@ import pandas as pd
 
 from theia.actions import read_touches_csv
 from theia.paths import Game
-from theia.render import _score_text, draw_overlay, overlay_state, score_rallies_shown, touch_label, touch_team
+from theia.render import _score_text, draw_overlay, overlay_state, ring_sure, score_rallies_shown, touch_label, touch_team
 from theia.who import accepted_numbers, in_reach
 
 
@@ -38,6 +38,14 @@ def test_score_is_auto_without_a_sheet_and_an_unknown_winner_moves_nothing():
     assert not s[2]["auto"] and s[2]["before"] == {"A": 0, "B": 4} and s[2]["after"] == {"A": 1, "B": 4}
 
 
+def test_ring_only_where_a_bystander_is_unlikely():
+    big, small = (500, 600, 620, 900), (500, 500, 560, 700)  # 300 and 200 px tall in a 1080p frame
+    assert ring_sure(big, (560, 640), 1080) and ring_sure(big, (560, 530), 1080)  # at the body, just above the head
+    assert not ring_sure(big, (560, 500), 1080)  # a third of a body above: probably someone far behind
+    assert in_reach(big, (560, 500))  # stats still count it
+    assert not ring_sure(small, (530, 540), 1080)  # small box: could be a bystander in front of the toucher
+
+
 def test_auto_score_says_so():
     state = {"teams": {"A": "Us", "B": "Them"}}
     assert _score_text(state, {"A": 1, "B": 0}, True) == "Us 1 - 0 Them  auto"
@@ -62,16 +70,16 @@ def test_state_and_frame_from_saved_csvs(tmp_path, monkeypatch):
     pd.DataFrame({"frame": [30, 60], "action": ["serve", "attack"], "action_p": [0.95, 0.3], "disagree_x": [False, False],
                   "decoded": ["serve", "attack"], "decoded_team": ["A", "A"], "p_a": [0.9, 0.5],
                   "image_xy": ["(600, 300)", "(100, 100)"]}).to_csv(sp.out("ball_touches.csv"), index=False)
-    pd.DataFrame({"frame": [30, 60], "x1": [580, 580], "y1": [320, 320], "x2": [640, 640], "y2": [480, 480],
+    pd.DataFrame({"frame": [30, 60], "x1": [580, 580], "y1": [300, 300], "x2": [640, 640], "y2": [480, 480],
                   "number": [7, 7], "conf": [0.9, 0.9]}).to_csv(sp.out("ball_players.csv"), index=False)
     pd.DataFrame({"frame": [28, 29, 30, 32], "x": [1, 2, 3, 4], "y": [1, 2, 3, 4]}).to_csv(sp.work / "balls_vballnet.csv", index=False)
     s = overlay_state(g, "s1")
     serve, second = s["touches"]
-    assert serve == {"f": 30, "label": "serve", "team": "A", "box": [580, 320, 640, 480], "number": 7}
+    assert serve == {"f": 30, "label": "serve", "team": "A", "box": [580, 300, 640, 480], "number": 7}
     assert second == {"f": 60, "label": "touch", "team": None, "box": None, "number": None}  # nobody at the ball
     assert s["rallies"][0]["auto"] and s["rallies"][0]["winner"] is None
     # a number that is not accepted (seen once): the ring stays, without a number
-    pd.DataFrame({"frame": [30], "x1": [580], "y1": [320], "x2": [640], "y2": [480], "number": [7],
+    pd.DataFrame({"frame": [30], "x1": [580], "y1": [300], "x2": [640], "y2": [480], "number": [7],
                   "conf": [0.9]}).to_csv(sp.out("ball_players.csv"), index=False)
     first = overlay_state(g, "s1")["touches"][0]
     assert first["box"] and first["number"] is None

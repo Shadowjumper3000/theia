@@ -212,6 +212,21 @@ def touch_team(team, p_a) -> str | None:
     return team
 
 
+# shortcut: the box is a 2D match, so a bystander in front of the far toucher passes the reach test. Only large (close to
+# the camera) players are ringed, in practice mostly servers: by eye 54 of 72 rings were right before this rule, and all
+# that it keeps are. Smaller players get none until `theia who` saves every person at the touch, so ambiguity can be seen.
+RING_MIN_H = 0.25  # box height / frame height
+RING_MAX_ABOVE = 0.25  # ball above the box top, in box heights
+
+
+def ring_sure(box, ball, frame_h: int) -> bool:
+    """Stricter than who.in_reach (which stats use): is it safe to draw a ring and number on this player?"""
+    from .who import in_reach
+
+    h = box[3] - box[1]
+    return bool(h >= RING_MIN_H * frame_h and box[1] - ball[1] <= RING_MAX_ABOVE * h and in_reach(box, ball))
+
+
 def match_teams(title: str) -> dict:
     """{"A": ours (near), "B": theirs} from a match title like "Us vs Them"."""
     parts = re.split(r"\s+vs\.?\s+", title, maxsplit=1, flags=re.I)
@@ -245,7 +260,7 @@ def overlay_state(game, sid: str) -> dict:
     from .actions import ACTIONS, human_anchors, our_team_is_a, read_touches_csv
     from .players import roster_of
     from .sheet import align_timed, confident, get as get_sheet
-    from .who import accepted_numbers, in_reach
+    from .who import accepted_numbers
 
     cfg, sp = game.set_config(sid), game.set(sid)
     meta = json.loads((sp.work / "meta.json").read_text())
@@ -290,7 +305,7 @@ def overlay_state(game, sid: str) -> dict:
 
     def add(frame, label, team, ball=None):
         box = boxes.get(frame)
-        if team == "B" or box is None or ball is None or not in_reach(box, ball):  # only the near team is read
+        if team == "B" or box is None or ball is None or not ring_sure(box, ball, meta["height"]):  # only the near team is read
             box = None
         state["touches"].append({"f": frame, "label": label, "team": team,
                                  "box": None if box is None else [int(v) for v in box],
