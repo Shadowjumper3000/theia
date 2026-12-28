@@ -410,6 +410,21 @@ def rallies_from_touches(touches: pd.DataFrame, fps: float, points: pd.DataFrame
 
 # ---------------------------------------------------------------- per set / per game
 
+def read_touches_csv(path) -> pd.DataFrame:
+    """ball_touches.csv. Older files carry `disagree` / `uncertainty` as *_x, *_y (merged in twice)."""
+    t = pd.read_csv(path)
+    return t.rename(columns={f"{c}_x": c for c in ("disagree", "uncertainty")})
+
+
+def human_anchors(path) -> pd.DataFrame:
+    """One row per hand-labelled touch (the anchor of each label group), sides as labelled."""
+    if not path.exists():
+        return pd.DataFrame(columns=["frame", "label", "team"])
+    h = pd.read_csv(path)
+    h["group"] = h["group"].fillna(h.frame) if "group" in h else h.frame
+    return h[h.frame == h.group][["frame", "label", "team"]]
+
+
 def on_far_side(frames, fps: float, far: list) -> np.ndarray:
     """True where our team plays on the far side (`far` = the set's [[from_s, to_s], ...] in game.json)."""
     t = np.asarray(frames, dtype=float) / fps

@@ -8,6 +8,7 @@ volume above the ambient level, ball speed after the hit, speed change at the hi
 from __future__ import annotations
 
 import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -140,8 +141,18 @@ def clip_window(peak_s: float, max_s: float = 4.0) -> tuple[float, float]:
     return a, a + max_s
 
 
-def cut(video: str, a: float, b: float, out: Path, title: str = "") -> None:
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.2f}", "-t", f"{b - a:.2f}", "-i", str(video),
+def cut(video: str, a: float, b: float, out: Path, title: str = "", state: dict | None = None,
+        width: int | None = None) -> None:
+    """Frame-accurate cut with sound. With a `state` (render.overlay_state) the overlay is drawn on the cut."""
+    if state is not None:
+        from .render import burn
+
+        with tempfile.TemporaryDirectory() as d:
+            raw = Path(d) / "cut.mp4"
+            cut(video, a, b, raw)
+            burn(raw, out, state, round(float(f"{a:.3f}") * state["fps"]), width, title)
+        return
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.3f}", "-t", f"{b - a:.3f}", "-i", str(video),
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-metadata", f"title={title}",
                     str(out)], check=True)
 
@@ -151,6 +162,7 @@ def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_
     """The match's best rallies as separate clips (all sets of the match ranked together)."""
     scored = score_parts(parts, team).drop_duplicates(["set", "rally"]).head(top)
     video = {p["set"]: p["video"] for p in parts}
+    state = {p["set"]: p.get("overlay") for p in parts}
     out_dir.mkdir(parents=True, exist_ok=True)
     wins = [clip_window(r.peak_s, max_s) for r in scored.itertuples()]
     scored["clip_start_s"], scored["clip_end_s"] = zip(*wins) if wins else ([], [])
@@ -161,7 +173,7 @@ def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_
         old.mkdir(exist_ok=True)
         f.replace(old / f.name)
     for r in scored.itertuples():
-        cut(video[r.set], r.clip_start_s, r.clip_end_s, out_dir / r.file, r.title)
+        cut(video[r.set], r.clip_start_s, r.clip_end_s, out_dir / r.file, r.title, state[r.set])
     scored.round(3).to_csv(out_dir / "clips.csv", index=False)
     return scored
 
@@ -226,7 +238,7 @@ def pick_track(seed: str, lib: Path | None = None, song: str = "") -> dict | Non
     from .paths import home
 
     lib = lib or music_dir()
-    songs = sorted(f for f in lib.rglob("*") if f.suffix.lower() in {".mp3", ".m4a", ".flac", ".wav", ".ogg", ".opus"}
+    songs = sorted(f for f in lib.rglob("*") if f.suffix.lower() in {".mp3", ".m4a", ".flac", ".wav", ".ogg", ".opus"} and f.is_file()  # not a dead link
                    and is_hype(f, lib) and song.lower() in f.name.lower()) if lib.exists() else []
     cache_f = home() / "work" / "music_analysis.json"
     cache = json.loads(cache_f.read_text()) if cache_f.exists() else {}
@@ -295,9 +307,17 @@ def make_reel(parts: list[dict], out: Path, seed: str, title: str, target_s: flo
     total = sum(d for _, _, d in plan)
     cuts = "".join(f"[{i}:v]setpts=PTS-STARTPTS,fps=30,scale=1280:720:force_original_aspect_ratio=decrease,"
                    f"pad=1280:720:-1:-1,setsar=1[v{i}];" for i in range(len(plan)))
+    state = {p["set"]: p.get("overlay") for p in parts}
+    tmp = tempfile.TemporaryDirectory()  # overlaid segments; removed when the reel is written
     cmd = ["ffmpeg", "-y", "-v", "error"]
-    for st, a, d in plan:
-        cmd += ["-ss", f"{max(0.0, a):.3f}", "-t", f"{d:.3f}", "-i", str(video[st])]
+    for i, (st, a, d) in enumerate(plan):
+        a = max(0.0, a)
+        if state[st] is None:
+            cmd += ["-ss", f"{a:.3f}", "-t", f"{d:.3f}", "-i", str(video[st])]
+        else:
+            seg = Path(tmp.name) / f"seg{i:02d}.mp4"
+            cut(video[st], a, a + d, seg, state=state[st], width=1280)
+            cmd += ["-t", f"{d:.3f}", "-i", str(seg)]
     cmd += ["-ss", f"{track['drop_s'] - lead:.3f}", "-t", f"{total:.3f}", "-i", track["file"]]
     # the match's own sound stays in the mix (under the song) so hits and crowd are still heard
     n = len(plan)
@@ -309,5 +329,6 @@ def make_reel(parts: list[dict], out: Path, seed: str, title: str, target_s: flo
             "[g][m]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]",
             "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-metadata", f"title={title} hype reel", "-movflags", "+faststart", str(out)]
-    subprocess.run(cmd, check=True)
+    with tmp:
+        subprocess.run(cmd, check=True)
     return {**track, "length_s": round(total, 1), "segments": len(plan), "sets": sorted({st for st, _, _ in plan})}

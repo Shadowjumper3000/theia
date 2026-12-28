@@ -9,7 +9,7 @@ async function revOpen(mid, sid) {
   const body = $('#revbody');
   body.innerHTML = skel(8, 'Loading analysis');
   const m = matches.find(x => x.id == mid);
-  const [rs, ov] = await Promise.all([api(`/matches/${mid}/rallies`), api(`/sets/${sid}/overlay`).catch(() => ({ball: [], touches: [], w: 1920, h: 1080, fps: 30}))]);
+  const [rs, ov] = await Promise.all([api(`/matches/${mid}/rallies`), api(`/sets/${sid}/overlay`).catch(() => ({ball: [], touches: [], rallies: [], teams: {}, w: 1920, h: 1080, fps: 30}))]);
   const R = rs.filter(r => r.set == sid && !r.ignore);
   const v = m.videos.find(x => x.id == sid);
   let before = {A: 0, B: 0}, nAct = 0;
@@ -27,7 +27,7 @@ async function revOpen(mid, sid) {
   body.innerHTML = `<div class="rvhead"><button onclick="revClose()">&larr; Matches</button>
     <h1><span class="grad">${esc(T(m, 'A'))} vs ${esc(T(m, 'B'))}</span> <span class="mut">${esc(m.videos.length > 1 && v ? v.label.split(' - ').pop() : m.date || '')}</span></h1></div>
     <div class="rv"><div class="rvvid"><div class="stage"><video id="rvv" controls playsinline src="/api/sets/${sid}/video"></video><canvas id="rvc"></canvas></div>
-    <p class="mut rvnote">${ov.touches.length ? '' : 'Players are not marked: shirt numbers have not been read for this video. '}Click any action to jump to it.</p></div>
+    <p class="mut rvnote">${ov.touches.some(t => t.box) ? '' : 'Players are not marked: shirt numbers have not been read for this video. '}Click any action to jump to it.</p></div>
     <aside class="rvlist" id="rvl" aria-label="Actions">${groups.length ? groups.map((g, i) => `
       <button class="rvpill" data-g="${i}" onclick="revSeek(${g.r.start_s - 1.5})">SCORE: ${g.before.A}-${g.before.B}</button>
       ${g.acts.map(t => `<button class="rvrow" data-f="${t.frame}" data-t="${t.time_s}" onclick="revSeek(${t.time_s - 0.6})">
@@ -72,51 +72,58 @@ function revDraw() {
   let dw = W, dh = W / ar; if (dh > H) { dh = H; dw = H * ar; }
   const ox = (W - dw) / 2, oy = (H - dh) / 2, s = dw / ov.w, f0 = t * fps;
   const px = x => ox + x * s, py = y => oy + y * s;
-  // rally status card
-  const gi = rev.groups.findIndex(q => t >= q.r.start_s - 0.5 && t <= q.r.end_s + 1.2);
-  const q = rev.groups[gi];
+  // the same state as the burned-in overlay (render.py: overlay_state / draw_overlay)
+  const teams = ov.teams, score = (sc, auto) => `${teams.A} ${sc.A}-${sc.B} ${teams.B}${auto ? '  auto' : ''}`;
+  const q = ov.rallies.find(r => t >= r.start_s - 0.5 && t <= r.end_s + 1.2), over = q && t > q.end_s;
   const cw = Math.min(190, Math.max(140, dw * 0.3)), cx = ox + 12, cy = oy + 12;
   g.fillStyle = 'rgba(12,15,30,.78)'; g.beginPath(); g.roundRect(cx, cy, cw, 56, 12); g.fill();
   g.fillStyle = 'rgba(255,255,255,.65)'; g.font = '600 10px Manrope,system-ui,sans-serif'; g.fillText('THEIA ANALYSIS', cx + 12, cy + 17);
-  g.fillStyle = q ? '#4cd6a0' : '#7c86a3'; g.beginPath(); g.arc(cx + 17, cy + 34, 4.5, 0, 7); g.fill();
-  g.fillStyle = '#fff'; g.font = '800 15px Manrope,system-ui,sans-serif'; g.fillText(q ? 'RALLY LIVE' : 'BETWEEN RALLIES', cx + 28, cy + 39);
+  g.fillStyle = q && !over ? '#4cd6a0' : '#7c86a3'; g.beginPath(); g.arc(cx + 17, cy + 34, 4.5, 0, 7); g.fill();
+  g.fillStyle = '#fff'; g.font = `800 ${q ? 15 : 12}px Manrope,system-ui,sans-serif`; g.fillText(q ? (over ? 'POINT' : 'RALLY LIVE') : 'BETWEEN RALLIES', cx + 28, cy + 39);
   if (q) {
-    const p = Math.min(1, Math.max(0, (t - q.r.start_s) / Math.max(1, q.r.end_s - q.r.start_s)));
+    const p = Math.min(1, Math.max(0, (t - q.start_s) / Math.max(1, q.end_s - q.start_s)));
     g.fillStyle = 'rgba(255,255,255,.18)'; g.fillRect(cx + 12, cy + 47, cw - 24, 3);
     g.fillStyle = '#4cd6a0'; g.fillRect(cx + 12, cy + 47, (cw - 24) * p, 3);
   }
-  // ball: a glowing dot with a short trail
-  const near = f => { for (let d = 0; d <= 3; d++) for (const f2 of [f + d, f - d]) { const b = rev.ball.get(f2); if (b) return b; } };
-  for (let k = 8; k >= 0; k--) {
-    const b = near(Math.round(f0 - k * 2));
-    if (!b) continue;
-    g.globalAlpha = k ? 0.5 * (1 - k / 9) : 1;
+  // ball: a glowing dot with a short trail that stops at the first frame without a detection
+  const now = Math.round(f0), trail = [];
+  for (let k = 0; k <= 16 && rev.ball.has(now - k); k++) trail.push(rev.ball.get(now - k));
+  for (let k = trail.length - 1; k >= 0; k--) {
+    if (k % 2) continue;
+    const b = trail[k];
+    g.globalAlpha = k ? 0.5 * (1 - k / 18) : 1;
     g.fillStyle = '#ffd43b'; g.shadowColor = '#ffd43b'; g.shadowBlur = k ? 0 : 14;
     g.beginPath(); g.arc(px(b[1]), py(b[2]), k ? 3 : 7, 0, 7); g.fill();
   }
   g.globalAlpha = 1; g.shadowBlur = 0;
-  // the player at a touch: a ring on the floor under them, their number, the action
-  const acts = rev.groups.flatMap(q2 => q2.acts);
-  for (const tc of rev.touches) {
-    const dt = t - tc.f / fps;
-    if (dt < -0.15 || dt > 1.4) continue;
-    const a = acts.find(x => Math.abs(x.frame - tc.f) <= 4), col = REV_TEAM[tc.team] || REV_TEAM.A;
-    const [x1, y1, x2, y2] = tc.box, cxp = px((x1 + x2) / 2), rw = Math.max(18, (x2 - x1) * s * 0.75), fade = dt < 0.9 ? 1 : 1 - (dt - 0.9) / 0.5;
-    g.globalAlpha = Math.max(0, fade);
-    g.fillStyle = `rgba(${col},.28)`; g.strokeStyle = `rgba(${col},.95)`; g.lineWidth = 2;
-    g.beginPath(); g.ellipse(cxp, py(y2), rw, rw * 0.3, 0, 0, 7); g.fill(); g.stroke();
-    const label = [tc.number != null ? '#' + tc.number : '', a ? (ACT[a.action] || a.action) : ''].filter(Boolean).join(' ');
-    if (label) {
-      g.font = '800 12px Manrope,system-ui,sans-serif';
-      const w = g.measureText(label).width + 14, lx = cxp - w / 2, ly = py(y1) - 26;
-      g.fillStyle = `rgb(${col})`; g.beginPath(); g.roundRect(lx, ly, w, 20, 10); g.fill();
-      g.fillStyle = '#071018'; g.fillText(label, lx + 7, ly + 14.5);
+  // the latest touch: a ring on the floor under the player (if one is at the ball), number, action, team
+  const tc = ov.touches.filter(x => x.f <= now).pop();
+  if (tc && now - tc.f <= 1.2 * fps) {
+    const col = REV_TEAM[tc.team] || '220,220,220';
+    let cxp = ox + dw / 2, top = oy + 110;
+    if (tc.box) {
+      const [x1, y1, x2, y2] = tc.box, rw = Math.max(18, (x2 - x1) * s * 0.75);
+      cxp = px((x1 + x2) / 2); top = py(y1) - 6;
+      if (now - tc.f <= 0.5 * fps) {
+        g.fillStyle = `rgba(${col},.28)`; g.strokeStyle = `rgba(${col},.95)`; g.lineWidth = 2;
+        g.beginPath(); g.ellipse(cxp, py(y2), rw, rw * 0.3, 0, 0, 7); g.fill(); g.stroke();
+      }
     }
-    g.globalAlpha = 1;
+    const label = [tc.number != null ? '#' + tc.number : '', tc.label].filter(Boolean).join(' ') + (tc.team ? ' | ' + teams[tc.team] : '');
+    g.font = '800 12px Manrope,system-ui,sans-serif';
+    const w = g.measureText(label).width + 14, lx = cxp - w / 2;
+    g.fillStyle = `rgb(${col})`; g.beginPath(); g.roundRect(lx, top - 20, w, 20, 10); g.fill();
+    g.fillStyle = '#071018'; g.fillText(label, lx + 7, top - 5.5);
   }
-  // bottom-left pill: where we are in the rally
-  const last = q && q.acts.filter(x => x.time_s <= t + 0.15).pop();
-  const txt = q ? `Rally ${q.r.rally}  ·  ${q.before.A}-${q.before.B}${last ? '  ·  ' + (ACT[last.action] || last.action) : ''}` : '';
+  // bottom-left pill: score and where we are in the rally
+  let txt = '';
+  if (q) {
+    const seq = over ? '' : ov.touches.filter(x => x.f >= (q.start_s - 0.5) * fps && x.f <= now).map(x => x.label).slice(-4).join(' > ');
+    txt = `Rally ${q.n}  ·  ${score(over ? q.after : q.before, q.auto)}` + (over ? `  ·  point ${q.winner ? teams[q.winner] : '?'}` : seq ? '  ·  ' + seq : '');
+  } else if (ov.rallies.length) {
+    const last = ov.rallies.filter(r => r.end_s < t).pop(), r = last || ov.rallies[0];
+    txt = score(last ? r.after : r.before, r.auto);
+  }
   if (txt && dw > 500) {
     g.font = '600 12px Manrope,system-ui,sans-serif';
     const w = g.measureText(txt).width + 24, bx = ox + 12, by = oy + dh - 92;
