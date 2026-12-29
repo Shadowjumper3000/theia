@@ -1,7 +1,7 @@
-"""Hype clips: score each rally from `theia actions` by how loud, fast and violent it is, and
-cut the best ones from the source video.
+"""Hype clips: find the chosen team's points (kills, blocks, aces) in what `theia actions` detected, rank them by
+how loud, fast and violent they are, and cut the best ones from the source video.
 
-Per attack of the chosen team (see rally_signals), four signals, each turned into a percentile
+Per point (see rally_signals), four signals, each turned into a percentile
 across the match (so no absolute thresholds depend on the camera or the microphone): impact
 volume above the ambient level, ball speed after the hit, speed change at the hit, rally length.
 """
@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 WEIGHTS = {"volume": 0.25, "speed": 0.25, "spike": 0.25, "length": 0.1}
-KILL_BONUS = 0.15  # the attack ended the rally: a point, not a part of a rally
+POINT_BONUS = 0.15  # every ranked moment is a point, so this only shifts `hype`; the order is the percentiles
 _WIN_S = 0.05
 
 
@@ -49,71 +49,76 @@ def _other(team: str) -> str:
     return "B" if team == "A" else "A"
 
 
+_KIND = {"attack": "kill", "block": "block", "serve": "ace"}
+_COLUMNS = ["rally", "start_s", "end_s", "touches", "volume", "speed", "spike", "length", "spike_s", "peak_s", "prev_s", "kind"]
+
+
+def point_touch(t: pd.DataFrame, team: str, start_s: float, fps: float):
+    """The touch that made `team`'s point in a rally it won (`t`: the rally's touches in frame order), or None when
+    the point was the opponent's error. It is `team`'s last touch, an attack (kill), a block or a serve (ace), and the
+    opponent gets at most one more touch that is no block (the failed dig or reception)."""
+    own = t[t.decoded_team == team]
+    if own.empty:
+        return None
+    x = next(own.tail(1).itertuples())
+    after = t[t.frame > x.frame]
+    if x.decoded not in _KIND or (after.decoded != "block").sum() > 1:
+        return None
+    if x.decoded == "serve":  # an ace: the team did nothing but serve
+        return x if (own.decoded == "serve").all() else None
+    if x.frame / fps - start_s < 0.5:  # a serve the model took for something else
+        return None
+    # a kill only if both views see an attack: where they differ it is often a set, a dig or the opponent's hit
+    if x.decoded == "attack" and any(getattr(x, c, "attack") != "attack" for c in ("img_action", "traj_action")):
+        return None
+    # and the team model must say the near team too: where it says the far team the grammar alone made it ours
+    if team == "A" and getattr(x, "p_a", 1.0) < 0.5:
+        return None
+    return x
+
+
 def rally_signals(rallies: pd.DataFrame, touches: pd.DataFrame, cands: pd.DataFrame, speed: pd.Series,
                   loud_db: np.ndarray, fps: float, team: str = "A", times=None, reject=()) -> pd.DataFrame:
-    """One row per attack of `team` (a spike candidate), from ball_rallies.csv, ball_touches.csv and
-    candidates.csv (dv). Only points `team` won, and serves are not spikes. Signals of an attack:
+    """One row per point `team` made itself (kill, block or ace, see point_touch), from ball_rallies.csv,
+    ball_touches.csv and candidates.csv (dv). Only rallies `team` won (the next serve or the scoresheet says who).
+    `times`: one player's contacts, keeping only the points that player made. `reject`: moments a person refused.
+    Signals of a moment:
       spike   ball speed change at the touch
       speed   ball speed in the half second after it (a hard drive, not a soft drop)
       volume  the impact's loudness above the ambient level around it (the crowd alone is not a hit)
       length  touches in the rally
-      kill    the attack was the rally's last touch (the point-winning spike)
-    `peak_s` is the impact. Rallies without an attack of the team give one `fallback` row on their fastest ball (used only if no attack exists at all)."""
-    dv = touches.merge(cands[["frame", "dv"]], on="frame", how="left")
-    # clips are points scored: rallies `team` won (winner is known from the next serve), at least 3 touches
-    if "winner" in rallies and (rallies.winner == team).any():
-        rallies = rallies[rallies.winner == team]
-    if (rallies.touches >= 3).any():
-        rallies = rallies[rallies.touches >= 3]
+    `peak_s` is the impact, `prev_s` the touch before it (the impact itself if there is none)."""
+    dv = touches.merge(cands[["frame", "dv"]], on="frame", how="left").sort_values("frame")
     rows = []
-
-    def row(r, t_s, spike, fallback=False, kill=False):
-        f = int(t_s * fps)
-        w = lambda a, b: slice(max(0, int(a / _WIN_S)), int(b / _WIN_S) + 1)
-        post = speed[(speed.index >= f) & (speed.index <= f + 0.5 * fps)]
+    w = lambda a, b: slice(max(0, int(a / _WIN_S)), int(b / _WIN_S) + 1)
+    won = rallies[rallies.winner == team] if "winner" in rallies else rallies.iloc[:0]
+    for r in won.itertuples():
+        # one frame of slack: start_s / end_s are rounded, and losing the last touch turns a long rally into an ace
+        t = dv[(dv.frame >= round(r.start_s * fps) - 1) & (dv.frame <= round(r.end_s * fps) + 1)]
+        x = point_touch(t, team, r.start_s, fps)
+        if x is None:
+            continue
+        t_s = x.frame / fps
+        if any(abs(t_s - q) < 0.5 for q in reject) or (times is not None and not any(abs(t_s - q) <= 0.8 for q in times)):
+            continue
+        post = speed[(speed.index >= x.frame) & (speed.index <= x.frame + 0.5 * fps)]
+        before = t.frame[t.frame < x.frame]
         rows.append({"rally": r.rally, "start_s": r.start_s, "end_s": r.end_s, "touches": r.touches,
                      "volume": loud_db[w(t_s - 0.1, t_s + 0.2)].max()
                      - max(np.median(loud_db[w(t_s - 4, t_s + 4)]), np.median(loud_db[w(t_s - 0.5, t_s + 0.5)])),  # a sustained sound is no impact
-                     "speed": post.max() if len(post) else 0.0, "spike": 0.0 if np.isnan(spike) else spike,
-                     "length": r.touches, "spike_s": t_s, "peak_s": t_s, "fallback": fallback, "kill": kill})
-
-    for r in rallies.itertuples():
-        a, b = int(r.start_s * fps), int(r.end_s * fps)
-        t = dv[(dv.frame >= a) & (dv.frame <= b)]
-        if times is not None:  # one player's reel: only moments where that player is in contact with the ball
-            for tt in [x for x in times if r.start_s - 0.3 <= x <= r.end_s + 0.3]:
-                x = t.iloc[(t.frame / fps - tt).abs().argmin()] if len(t) else None
-                row(r, tt, 0.0 if x is None or pd.isna(x.dv) or x.decoded != "attack" else x.dv,
-                    kill=x is not None and x.decoded == "attack" and x.frame == t.frame.max())
-            continue
-        atk = t[(t.decoded == "attack") & (t.decoded_team == team) & (t.frame / fps - r.start_s >= 0.5)]
-        if {"img_action", "traj_action"} <= set(atk.columns):  # a spike only if both views see an attack: where they differ it is often a set, a dig or the opponent's hit
-            atk = atk[(atk.img_action == "attack") & (atk.traj_action == "attack")]
-        if "p_a" in atk:  # and the team model must say the near team too: where it says the far team the grammar alone made it ours
-            atk = atk[atk.p_a >= 0.5]
-        atk = atk[[not any(abs(x / fps - q) < 0.5 for q in reject) for x in atk.frame]]  # moments a person rejected
-        for x in atk.itertuples():
-            row(r, x.frame / fps, x.dv, kill=x.frame == t.frame.max())
-        if atk.empty:
-            sp = speed[(speed.index >= a) & (speed.index <= b)]
-            if len(sp):
-                row(r, sp.idxmax() / fps, 0.0, True)
-    return pd.DataFrame(rows)
+                     "speed": post.max() if len(post) else 0.0, "spike": 0.0 if pd.isna(x.dv) else x.dv,
+                     "length": r.touches, "spike_s": t_s, "peak_s": t_s,
+                     "prev_s": before.iloc[-1] / fps if len(before) else t_s, "kind": _KIND[x.decoded]})
+    return pd.DataFrame(rows, columns=_COLUMNS)
 
 
 def rank_rallies(sig: pd.DataFrame) -> pd.DataFrame:
     """Percentile of each signal across the rallies, weighted into `hype` (0-1), best first."""
     if sig.empty:
         return sig.assign(hype=[])
-    if "fallback" in sig and not sig.fallback.all():
-        sig = sig[~sig.fallback]  # a ball-speed guess never competes with a real attack
     sig = sig.copy()
-    sig["hype"] = sum(w * sig[k].rank(pct=True) for k, w in WEIGHTS.items()) + KILL_BONUS * sig.get("kill", 0)
+    sig["hype"] = sum(w * sig[k].rank(pct=True) for k, w in WEIGHTS.items()) + POINT_BONUS
     return sig.sort_values("hype", ascending=False, ignore_index=True)
-
-
-def score_rallies(rallies, touches, cands, speed, loud_db, fps, team: str = "A") -> pd.DataFrame:
-    return rank_rallies(rally_signals(rallies, touches, cands, speed, loud_db, fps, team))
 
 
 def score_parts(parts: list[dict], team: str = "A", audio_sr: int = 16000) -> pd.DataFrame:
@@ -132,13 +137,17 @@ def score_parts(parts: list[dict], team: str = "A", audio_sr: int = 16000) -> pd
                                  loud, fps, team, p.get("player_times"), p.get("reject_times", ())).assign(set=p["set"]))
         sig[-1]["match_rally"] = sig[-1].rally + offset  # numbering runs on across the match's videos
         offset += int(p.get("rally_total") or p["rallies"].rally.max())
-    return rank_rallies(pd.concat(sig, ignore_index=True)) if sig else pd.DataFrame()
+    return rank_rallies(pd.concat(sig, ignore_index=True) if sig else pd.DataFrame(columns=[*_COLUMNS, "set", "match_rally"]))
 
 
-def clip_window(peak_s: float, max_s: float = 4.0) -> tuple[float, float]:
-    """Short-form cut around the hit: 60% of the length builds up to it, 40% shows the ball landing and the reaction."""
-    a = max(0.0, peak_s - 0.6 * max_s)
-    return a, a + max_s
+def clip_window(peak_s: float, end_s: float, prev_s: float, max_s: float = 7.0) -> tuple[float, float]:
+    """(start, end) of a point's clip: from the previous touch (at least 2.4 s before the hit) to 1 s after the rally
+    ends. A rally often ends on the hit itself (the landing is no touch), so at least 2 s follow the hit. Over
+    `max_s`, the build-up is trimmed first, down to 2.4 s, then the tail."""
+    lead = peak_s - 2.4
+    b = max(end_s + 1.0, peak_s + 2.0)
+    a = max(0.0, min(prev_s, lead), min(b - max_s, lead))
+    return a, min(b, a + max_s)
 
 
 def cut(video: str, a: float, b: float, out: Path, title: str = "", state: dict | None = None,
@@ -157,14 +166,14 @@ def cut(video: str, a: float, b: float, out: Path, title: str = "", state: dict 
                     str(out)], check=True)
 
 
-def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_s: float = 4.0,
+def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_s: float = 7.0,
                team: str = "A") -> pd.DataFrame:
     """The match's best rallies as separate clips (all sets of the match ranked together)."""
     scored = score_parts(parts, team).drop_duplicates(["set", "rally"]).head(top)
     video = {p["set"]: p["video"] for p in parts}
     state = {p["set"]: p.get("overlay") for p in parts}
     out_dir.mkdir(parents=True, exist_ok=True)
-    wins = [clip_window(r.peak_s, max_s) for r in scored.itertuples()]
+    wins = [clip_window(r.peak_s, r.end_s, r.prev_s, max_s) for r in scored.itertuples()]
     scored["clip_start_s"], scored["clip_end_s"] = zip(*wins) if wins else ([], [])
     scored["file"] = [f"clip_{i:02d}_rally{r.match_rally}.mp4" for i, r in enumerate(scored.itertuples(), 1)]
     scored["title"] = [f"{title} - rally {r.match_rally}" for r in scored.itertuples()]

@@ -410,7 +410,7 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
     """Analysed sets of a match as inputs for clips.make_*, and the match title. Rallies carry the manual fixes;
     ignored ones are dropped. With a scoresheet only rallies the sheet says `team` won are kept (an opponent's point
     is never a highlight; unmatched rallies are dropped as unverifiable). `player` = (shirt number, match's player id
-    lookup done by caller): only rallies that shirt number touched."""
+    lookup done by caller): only rallies that shirt number touched (of those, clips.py keeps the player's own points)."""
     import pandas as pd
 
     from . import fixes
@@ -445,7 +445,7 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
 
 
 def cmd_clips(args):
-    """Hype clips per match (all sets of a match ranked together); needs `actions` first."""
+    """Clips of the team's best points (all sets of a match ranked together); needs `actions` first."""
     from .clips import make_clips
 
     game = Game.open(args.game)
@@ -504,7 +504,7 @@ def cmd_reel(args):
         out = game.output / f"player_{args.player}_reel.mp4"
         info = make_reel(parts, out, args.seed or str(args.player), pl["name"], args.length, "A", args.song) if parts else None
         if info is None:
-            raise SystemExit(f"no reel for {pl['name']}: no moment in a rally their team won where the shirt number is read and the player is in contact with the ball (needs `theia who`, a scoresheet roster and a hype song)")
+            raise SystemExit(f"no reel for {pl['name']}: no kill, block or ace in a rally their team won where the shirt number is read (needs `theia who`, a scoresheet roster and a hype song)")
         print(f"[{pl['name']}] {info['length_s']}s reel -> {out}")
         return
     for mid, sets in match_groups(game, args.sets).items():
@@ -644,11 +644,11 @@ def main(argv=None):
     ac.add_argument("--train-on", nargs="+", metavar="GAME", help="also train on the labelled sets of these games")
     ac.add_argument("--use-all", action="store_true", help="train on validation and test minutes too (no held-out numbers)")
     ac.add_argument("--holdout", action="store_true", help="predict each set with a model that never saw its labels")
-    cl = stage_parser("clips", "short clips of the most hyped rallies (volume, ball speed, spikes); needs `actions`",
+    cl = stage_parser("clips", "short clips of the best points (kills, blocks, aces); needs `actions`",
                       cmd_clips)
     cl.add_argument("--top", type=int, default=10, help="number of clips")
     cl.add_argument("--team", default="A", choices="AB", help="whose highlights (A = near the camera)")
-    cl.add_argument("--max-s", type=float, default=4.0, help="clip length in seconds (short-form: keep it short)")
+    cl.add_argument("--max-s", type=float, default=7.0, help="longest a clip may be, in seconds")
     ov = stage_parser("overlay", "rallies with ball, touches, score and sound, from the saved CSVs", cmd_overlay,
                       sets_opt=False)
     ov.add_argument("target", help="a set or a match id")
