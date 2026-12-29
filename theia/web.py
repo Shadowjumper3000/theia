@@ -652,6 +652,7 @@ def api_matches():
             rp = out_dir / f"{v['id']}_ball_rallies.csv"
             full = pd.read_csv(rp) if rp.exists() else None
             end = set_end_index(full, target) if full is not None else None
+            v["lost_fixes"] = fixes.apply(v["id"], full).attrs["unmatched"] if full is not None else []
             v["after_end"] = len(full) - end - 1 if end is not None else 0
             v["review"] = (f"counted {v['score_A']}-{v['score_B']}; a set ends at {target} with a two-point lead"
                            if v["analysed"] and not legal_score(v["score_A"], v["score_B"], target) else None)
@@ -708,7 +709,7 @@ async def api_rally_fix(mid: str, n: int, req: Request):
         raise HTTPException(404)
     if b.get("winner") not in (None, "A", "B") or b.get("serving_team") not in (None, "A", "B"):
         raise HTTPException(400, "winner and serving_team must be A or B")
-    fixes.save(r["set"], r["start_s"], None if b.get("clear") else {k: b[k] for k in b if k in ("winner", "serving_team", "ignore", "reviewed")})
+    fixes.save(r["set"], r["start_s"], None if b.get("clear") else {k: b[k] for k in b if k in ("winner", "serving_team", "ignore", "reviewed")}, r["added"])
     return {"ok": True}
 
 
