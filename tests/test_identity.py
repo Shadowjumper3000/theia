@@ -90,3 +90,17 @@ def test_without_appearance_only_short_plausible_gaps_join():
     rows, t = resolve_identities(df, None, pd.DataFrame(columns=["frame", "track_id", "number", "conf"]), FPS, Settings())
     for slot, g in t[t.status == "player"].groupby("slot"):
         assert len({truth[i // 1000] for i in g.index}) == 1
+
+
+def test_analyze_imports_and_build_players_runs():
+    from theia import analyze
+    from theia.court import Court
+
+    corners = [(0, 0), (0, 9), (18, 9), (18, 0)]
+    court = Court.from_points([(100 + 190 * y, 900 - 30 * x) for x, y in corners], corners)
+    df, app, _ = scene()
+    rows, tracklets = analyze.build_players(df.drop(columns=["cx", "cy"]),
+                                            pd.DataFrame(columns=["frame", "track_id", "number", "conf"]),
+                                            court, FPS, Settings(), app)
+    assert {"cx", "cy", "team", "slot", "number", "player_id"} <= set(rows.columns)
+    assert not rows.empty and not tracklets.empty
