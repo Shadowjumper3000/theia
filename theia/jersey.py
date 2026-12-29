@@ -102,7 +102,7 @@ class JerseyReader:
         if not legible(crop, min_h=20):
             return []
         (t1, c1), (t2, c2) = (self.impl.recognise(as_text_line(img)) for img in (crop, contrast_boost(crop)))
-        if t1 == t2 and min(c1, c2) >= 0.3:
+        if t1 == t2 and min(c1, c2) >= 0.5:  # agreeing reads below this were mostly false on the benchmark
             text, conf = t1, max(c1, c2)
         else:
             text, conf = (t1, c1) if c1 >= c2 else (t2, c2)
