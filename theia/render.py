@@ -212,15 +212,15 @@ def touch_team(team, p_a) -> str | None:
     return team
 
 
-# shortcut: the box is a 2D match, so a bystander in front of the far toucher passes the reach test. Only large (close to
-# the camera) players are ringed, in practice mostly servers: by eye 54 of 72 rings were right before this rule, and all
-# that it keeps are. Smaller players get none until `theia who` saves every person at the touch, so ambiguity can be seen.
+# Checked by eye on one set (near-team touches): this size rule 33 rings, 33 right. "Exactly one person can reach the
+# ball" (who.sole_reach) gave 46 rings, 43 right and 3 wrong (ball detection on a bystander's head), so it does not replace it.
+# shortcut: only large players get a ring; switch when the ball position can be trusted against bystanders.
 RING_MIN_H = 0.25  # box height / frame height
 RING_MAX_ABOVE = 0.25  # ball above the box top, in box heights
 
 
 def ring_sure(box, ball, frame_h: int) -> bool:
-    """Stricter than who.in_reach (which stats use): is it safe to draw a ring and number on this player?"""
+    """Is it safe to draw a ring and number on this player?"""
     from .who import in_reach
 
     h = box[3] - box[1]
@@ -280,7 +280,7 @@ def overlay_state(game, sid: str) -> dict:
     from .actions import ACTIONS, human_anchors, our_team_is_a, read_touches_csv
     from .players import roster_of
     from .sheet import align_timed, confident, get as get_sheet
-    from .who import accepted_numbers
+    from .who import nearest_person, trusted_reads
 
     cfg, sp = game.set_config(sid), game.set(sid)
     meta = json.loads((sp.work / "meta.json").read_text())
@@ -314,9 +314,12 @@ def overlay_state(game, sid: str) -> dict:
     if not tp.exists():
         return state
     T = read_touches_csv(tp)
-    P = {x: pd.read_csv(f) for x in sets + [sid] if (f := game.set(x).out("ball_players.csv")).exists()}
-    numbers = accepted_numbers(P, roster_of(mid)).get(sid, {})
-    boxes = {int(r.frame): (r.x1, r.y1, r.x2, r.y2) for r in P[sid].itertuples()} if sid in P else {}
+    reads = trusted_reads(sp.out("ball_touches.csv").parent, sid).dropna(subset=["number"])
+    numbers = dict(zip(reads.frame, reads.number.astype(int)))
+    bx = sp.out("ball_boxes.csv")  # every person at each touch (`theia who`); older runs saved one box per touch
+    bx = bx if bx.exists() else sp.out("ball_players.csv")
+    people = {int(k): g[["x1", "y1", "x2", "y2"]].dropna().to_numpy()
+              for k, g in pd.read_csv(bx).groupby("frame")} if bx.exists() else {}
     labels = game.root / f"{sid}_touch_labels.csv"
     H = our_team_is_a(human_anchors(labels), "team", fps, cfg.get("far", []))
     H = H[H.label.isin(ACTIONS)]
@@ -324,12 +327,14 @@ def overlay_state(game, sid: str) -> dict:
     group = dict(zip(L.frame, L["group"].fillna(L.frame) if "group" in L else L.frame))  # candidate -> its hand label
 
     def add(frame, label, team, ball=None):
-        box = boxes.get(frame)
-        if team == "B" or box is None or ball is None or not ring_sure(box, ball, meta["height"]):  # only the near team is read
-            box = None
+        box = None
+        if team != "B" and ball is not None and frame in people:  # only the near team is read
+            i = nearest_person(people[frame], ball)
+            box = people[frame][i] if i is not None and ring_sure(people[frame][i], ball, meta["height"]) else None
         state["touches"].append({"f": frame, "label": label, "team": team,
                                  "box": None if box is None else [int(v) for v in box],
-                                 "number": numbers.get(frame) if box is not None else None})
+                                 "number": next((numbers[f] for f in sorted(range(frame - 3, frame + 4), key=lambda f: abs(f - frame)) if f in numbers), None)
+                                 if box is not None else None})
 
     def ball_of(t):
         xy = getattr(t, "image_xy", None)
