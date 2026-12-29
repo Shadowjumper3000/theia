@@ -13,7 +13,7 @@ from .paths import SetPaths
 from .court import Court
 from .events import Contact, Rally, build_rallies, detect_contacts, find_servers
 from .identity import Appearance, load_roster
-from .players import build_players
+from .onfield import build_players
 from .pose import load_pose
 from .settings import Settings
 from .smoothing import smooth_tracks
