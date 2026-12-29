@@ -14,7 +14,7 @@ uv venv && uv pip install -e '.[dev]'
 # 1. register the game (the video stays where it is)
 theia game new 2026-09-27_club --video ~/Downloads/GX013416.MP4 --team-a Us --team-b Them
 
-# 2. calibrate each camera position (click the half nearest the camera as side A)
+# 2. calibrate each camera position (or in the web UI: the "Court" button of a video)
 theia calibrate 2026-09-27_club --name court1 --frame 5:00
 theia calibrate 2026-09-27_club --name court2 --frame 15:00
 

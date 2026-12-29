@@ -24,7 +24,7 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
-from . import auth, fixes, share, sheet, players
+from . import auth, calibrate, fixes, share, sheet, players
 from .paths import Game, home
 from .players import roster_of
 from .render import match_teams
@@ -37,7 +37,7 @@ LABELS = ["serve", "reception", "set", "attack", "block", "dig", "free-ball", "n
 
 app = FastAPI(title="theia", docs_url=None, redoc_url=None, openapi_url=None)
 app.middleware("http")(auth.middleware)
-for _r in (auth.router, sheet.router, players.router, share.router):
+for _r in (auth.router, sheet.router, players.router, share.router, calibrate.router):
     app.include_router(_r)
 JOBS: dict[str, dict] = {}
 _lock = threading.Lock()

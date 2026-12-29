@@ -48,7 +48,7 @@
 </main>
 <dialog id="cmd" aria-label="Command menu"><input id="cmdq" role="combobox" aria-expanded="true" aria-controls="cmdl" aria-label="Command or match" placeholder="Go to a view, match or action" autocomplete="off"><div id="cmdl" role="listbox"></div></dialog>
 <div id="drawer" class="hidden"><table id="jobt"></table><pre id="joblog" class="hidden"></pre></div>
-<script src="/static/common.js"></script><script src="/static/review.js"></script><script>
+<script src="/static/common.js"></script><script src="/static/review.js"></script><script src="/static/calibrate.js"></script><script>
 let rallies={},sets=[],view='lib',cur=null,logJob=null,matches=[],q='',prevRun=0,skipped=[],lastLab=null,ball=null;
 document.querySelectorAll('nav [data-v]').forEach(a=>a.onclick=()=>show(a.dataset.v));
 document.addEventListener('play',e=>document.querySelectorAll('video').forEach(v=>{if(v!==e.target)v.pause()}),true);
@@ -67,7 +67,7 @@ function renderUntagged(){const u=sets.filter(s=>!s.match_title&&(!q||s.label.to
  if(uvOpen||document.activeElement&&el.contains(document.activeElement))return;
  el.innerHTML=u.length?`<div class="panel warn"><h2>Untagged videos</h2><div class="in"><table><tr><th>Video</th><th>Status</th><th></th></tr>${u.map(s=>`<tr>
   <td>${s.label}<div class="mut">${s.role}, ${s.size_mb??'?'} MB</div></td>
-  <td>${status(s)}</td><td><button onclick="watchUntagged('${s.id}')">Watch</button> <button class="go" onclick="tagDlg('${s.id}')">Add to match</button> <button onclick="run('${s.id}')">Run analysis</button></td></tr>`).join('')}</table><div id="uv"></div></div></div>`:''}
+  <td>${status(s)}</td><td><button onclick="watchUntagged('${s.id}')">Watch</button> <button class="go" onclick="tagDlg('${s.id}')">Add to match</button> <button onclick="run('${s.id}')">Run analysis</button> <button onclick="calibOpen('${s.id}',this.closest('tr').cells[0].firstChild.textContent)">Court</button></td></tr>`).join('')}</table><div id="uv"></div></div></div>`:''}
 let uvOpen=null;
 function watchUntagged(sid){const b=$('#uv');if(uvOpen==sid){b.innerHTML='';uvOpen=null;return}uvOpen=sid;const s=sets.find(x=>x.id==sid);
  b.innerHTML=`<div class="row"><b>${esc(s.label)}</b><button onclick="watchUntagged('${sid}')">Close</button></div><video controls autoplay playsinline src="/api/sets/${sid}/video" onerror="this.outerHTML='<p class=bad>The preview of this video is not ready yet (it is built in the background).</p>'"></video>`}
@@ -114,7 +114,7 @@ function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b
  sheetPanel(id);loadRallies(id)}
 async function openSet(mid,sid){const m=matches.find(x=>x.id==mid),v=m.videos.find(x=>x.id==sid),b=$(`#sb_${mid}_${sid}`);if(b.dataset.done)return;b.dataset.done=1;
  const opt=k=>`<option value="${k}"${v.actual==k?' selected':''}>${m.teams[k]}</option>`,st=sets.find(s=>s.id==sid)||{};
- b.innerHTML=`<div class="row"><button class="go" onclick="revOpen('${mid}','${sid}')">Analysis view</button><button onclick="toggleSet('${mid}','${sid}')">Watch this set</button>${editMode?`Won by <select onchange="put('/sets/${sid}/winner',{winner:this.value}).then(loadMatches)"><option value="">?</option>${opt('A')}${opt('B')}</select>
+ b.innerHTML=`<div class="row"><button class="go" onclick="revOpen('${mid}','${sid}')">Analysis view</button><button onclick="toggleSet('${mid}','${sid}')">Watch this set</button><button onclick="calibOpen('${sid}',this.closest('details').querySelector('b').textContent)">Court</button>${editMode?`Won by <select onchange="put('/sets/${sid}/winner',{winner:this.value}).then(loadMatches)"><option value="">?</option>${opt('A')}${opt('B')}</select>
    Range in seconds ${rangeCells(st)} <button onclick="run('${sid}')">Run analysis</button> <a href="/api/sets/${sid}/xlsx" >Download xlsx</a>
    <button title="Remove from this match" onclick="untag('${mid}','${sid}')">Untag</button>`:''}</div>
   <div id="fs_${mid}_${sid}"></div><div id="lk_${mid}_${sid}"></div>
