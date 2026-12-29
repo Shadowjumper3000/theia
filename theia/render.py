@@ -269,8 +269,9 @@ def one_serve(touches: list[dict], rallies: list[dict], fps: float) -> list[dict
     return [t for t in touches if id(t) not in drop]
 
 
-def overlay_state(game, sid: str) -> dict:
-    """Everything the overlay shows for one set, from the saved CSVs: ball positions, touches and rallies."""
+def overlay_state(game, sid: str, tags: bool = False) -> dict:
+    """Everything the overlay shows for one set, from the saved CSVs: ball positions, touches and rallies. With
+    `tags`, burn() also reads shirt numbers off the video (slow once, then cached); the browser view does not."""
     import ast
     import json
 
@@ -280,7 +281,7 @@ def overlay_state(game, sid: str) -> dict:
     from .actions import ACTIONS, human_anchors, our_team_is_a, read_touches_csv
     from .players import roster_of
     from .sheet import align_timed, confident, get as get_sheet
-    from .who import nearest_person, trusted_reads
+    from .who import IMGSZ, Tagger, nearest_person, trusted_reads
 
     cfg, sp = game.set_config(sid), game.set(sid)
     meta = json.loads((sp.work / "meta.json").read_text())
@@ -289,6 +290,8 @@ def overlay_state(game, sid: str) -> dict:
     state = {"w": meta["width"], "h": meta["height"], "fps": fps,
              "teams": match_teams(game.load().get("matches", {}).get(mid, {}).get("title", "")),
              "ball": [], "touches": [], "rallies": []}
+    if tags:
+        state["_tags"] = Tagger(sp.work / f"tag_reads_{IMGSZ}.csv", roster_of(mid))
     rp, tp, bp = sp.out("ball_rallies.csv"), sp.out("ball_touches.csv"), sp.work / "balls_vballnet.csv"
     if not rp.exists():
         return state
@@ -400,7 +403,13 @@ def draw_overlay(img: np.ndarray, state: dict, f: int) -> np.ndarray:
              0.5 * (1 - k / (TRAIL + 2)) if k else 1.0)
 
     t = next((t for t in reversed(state["touches"]) if t["f"] <= f), None)
-    if t and f - t["f"] <= LABEL_S * fps:
+    live = bool(t) and f - t["f"] <= LABEL_S * fps
+    for box, n in state.get("_tagged", {}).get(f, []):
+        x1, y1, x2, _ = (v * scale for v in box)
+        if live and t["number"] == n:
+            continue  # the touch chip already shows it
+        _tag(img, str(n), int((x1 + x2) / 2), int(y1), u)
+    if live:
         col = RING_BGR.get(t["team"], NEUTRAL_BGR)
         text = " ".join(filter(None, [f"#{t['number']}" if t["number"] is not None else "", t["label"]]))
         if t["team"]:
@@ -458,6 +467,8 @@ def burn(src, out, state: dict, first_frame: int, width: int | None = None, titl
          "-i", "-", "-i", str(src), "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
          "-pix_fmt", "yuv420p", "-c:a", "copy", "-metadata", f"title={title}", "-movflags", "+faststart", str(out)],
         stdin=subprocess.PIPE)
+    if "_tags" in state:
+        state["_tagged"] = state["_tags"](src, first_frame)
     f = first_frame
     try:
         while True:
@@ -517,6 +528,16 @@ def _pill(img, x, y, text, u):
     _round(img, x, y, w + int(28 * u), int(30 * u), (30, 21, 12), 0.78)
     cv2.putText(img, text, (x + int(14 * u), y + int(20 * u)), cv2.FONT_HERSHEY_SIMPLEX, 0.55 * u, (255, 255, 255), 1,
                 cv2.LINE_AA)
+
+
+def _tag(img, text, cx, y, u):
+    """A shirt number over a head: small, dark, outlined; unlike the touch ring and its coloured chip."""
+    (w, h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.45 * u, 1)
+    x0, y0 = cx - w // 2 - int(5 * u), y - h - int(8 * u)
+    x1, y1 = x0 + w + int(10 * u), y0 + h + int(8 * u)
+    cv2.rectangle(img, (x0, y0), (x1, y1), (30, 21, 12), -1)
+    cv2.rectangle(img, (x0, y0), (x1, y1), (235, 235, 235), 1)
+    cv2.putText(img, text, (x0 + int(5 * u), y1 - int(4 * u)), cv2.FONT_HERSHEY_SIMPLEX, 0.45 * u, (255, 255, 255), 1, cv2.LINE_AA)
 
 
 def _chip(img, text, cx, y, color, u):
