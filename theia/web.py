@@ -1138,7 +1138,7 @@ def login_page():
 
 @app.get("/static/{name}")
 def static_file(name: str):
-    if name not in ("common.js", "common.css"):
+    if name not in ("common.js", "common.css", "review.js"):  # fixed list: /static/ needs no login
         raise HTTPException(404)
     return FileResponse(STATIC / name, media_type="text/javascript" if name.endswith(".js") else "text/css")
 

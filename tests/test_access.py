@@ -97,3 +97,13 @@ def test_rally_fixes_change_winner_and_score(tmp_path, monkeypatch):
     assert (out.score_A.iloc[-1], out.score_B.iloc[-1]) == (1, 1)  # the ignored rally scores nothing
     fixes.save("s", 40.0, None)
     assert list(fixes.apply("s", R).winner) == ["A", "A", "B"]
+
+
+def test_every_static_file_of_the_pages_is_served(client):
+    c, _ = client
+    anon = TestClient(c.app, follow_redirects=False)
+    names = set(re.findall(r"/static/[\w.-]+", c.get("/").text))  # index.html, as the admin gets it
+    assert "/static/review.js" in names
+    for n in names:
+        assert anon.get(n).status_code == 200, n
+    assert anon.get("/static/index.html").status_code == 404  # only the listed names
