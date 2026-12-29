@@ -47,7 +47,7 @@ def run_pose(video: str | Path, out_dir: str | Path, frames: list[int], dets: pd
     out = Path(out_dir) / "pose.csv"
     cap = cv2.VideoCapture(str(video))
     W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    model, imgsz = load_model(s.pose_weights, device, (H, W), s.imgsz, task="pose")
+    model, imgsz = load_model(s.pose_weights, device, (H, W), s.pose_imgsz, task="pose")
     by_frame = {f: g for f, g in dets.groupby("frame")}
     rows = []
     pos = -1
