@@ -62,20 +62,16 @@ def stats_of(pid: int) -> dict:
 
 def clips_of(pid: int, limit: int = 12) -> list[dict]:
     """The match highlight clips (already in hype order) in which the player is in contact with the ball at the
-    highlighted moment (attack, block, dig or serve), checked against the ball's position at the touch."""
+    highlighted moment (attack, block, dig or serve); only manual and confirmed numbers count."""
     from . import web
-    from .who import player_touches, vote
+    from .who import player_touches, trusted_reads
 
     out_dir, res = home() / "output" / web.GAME_ID, []
     for e in entries(pid):
         if e["team"] != "A":
             continue
         mid, num = e["match"], e["number"]
-        parts = {sid: pd.read_csv(out_dir / f"{sid}_ball_players.csv") for sid in web.match_sets(mid)
-                 if (out_dir / f"{sid}_ball_players.csv").exists() and (out_dir / f"{sid}_ball_touches.csv").exists()}
-        if not parts or num not in vote(pd.concat(parts.values())):
-            continue
-        mine = {sid: player_touches(p, pd.read_csv(out_dir / f"{sid}_ball_touches.csv"), num) for sid, p in parts.items()}
+        mine = {sid: player_touches(trusted_reads(out_dir, sid), num) for sid in web.match_sets(mid)}
         for c in web.read_csv(out_dir / f"{mid}_clips" / "clips.csv"):
             m = mine.get(c["set"])
             if m is None:

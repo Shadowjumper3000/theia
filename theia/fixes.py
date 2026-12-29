@@ -97,3 +97,21 @@ def reject(mid: str, sid: str, time_s: float) -> None:
     if not any(x["set"] == sid and abs(x["time_s"] - time_s) < 0.5 for x in r):
         r.append({"set": sid, "time_s": round(float(time_s), 2)})
         _rej(mid).write_text(json.dumps(r, indent=1))
+
+
+def _nums(sid: str):
+    return home() / "input" / "web" / f"{sid}_number_fixes.json"
+
+
+def numbers(sid: str) -> dict:
+    """Shirt numbers set by hand: {touch frame: {number (None = unknown), action, time_s}}."""
+    return json.loads(_nums(sid).read_text()) if _nums(sid).exists() else {}
+
+
+def save_number(sid: str, frame: int, entry: dict | None) -> None:
+    """None removes the hand-set number near this frame, giving the automatic read back."""
+    f = {k: v for k, v in numbers(sid).items() if abs(int(k) - frame) > 3}
+    if entry is not None:
+        f[str(int(frame))] = entry
+    _nums(sid).parent.mkdir(parents=True, exist_ok=True)
+    _nums(sid).write_text(json.dumps(f, indent=1))

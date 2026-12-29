@@ -416,7 +416,7 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
     from . import fixes
     from .render import overlay_state
     from .sheet import get as get_sheet, sheet_winners
-    from .who import player_touches, vote
+    from .who import player_touches, trusted_reads
 
     has_sheet = bool((get_sheet(mid) or {}).get("data"))
     parts = []
@@ -433,13 +433,7 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
             if any(w is not None for w in win):  # the sheet covers this video
                 live = live[[w == team for w in win]].assign(winner=team)  # the sheet decides who won
         if player:
-            pf = sp.out("ball_players.csv")
-            if not pf.exists():
-                continue
-            P = pd.read_csv(pf)
-            if player[0] not in vote(P):
-                continue
-            mine = player_touches(P, pd.read_csv(t), player[0]).time_s.to_numpy()
+            mine = player_touches(trusted_reads(t.parent, sid), player[0]).time_s.to_numpy()
             live = live[[bool(((mine >= x.start_s - 0.3) & (mine <= x.end_s + 0.3)).any()) for x in live.itertuples()]]
         parts.append({"set": sid, "overlay": overlay_state(game, sid) if overlay else None,
                       "reject_times": [x["time_s"] for x in fixes.rejected(mid) if x["set"] == sid],
@@ -465,21 +459,29 @@ def cmd_clips(args):
 
 
 def cmd_who(args):
-    """Nearest player and shirt number at every touch of the near team (pretrained YOLO11 + PARSeq); needs `actions`."""
+    """Who touched and their shirt number, voted over the player's track (pretrained YOLO11 + PARSeq); needs `actions`."""
     import pandas as pd
 
+    from . import fixes
+    from .players import roster_of
     from .who import read_touches
 
     game = Game.open(args.game)
     for sid in args.sets or game.sets():
         src, out = game.output / f"{sid}_ball_touches.csv", game.output / f"{sid}_ball_players.csv"
-        if not src.exists() or out.exists():
-            print(f"[{sid}] {'done already' if out.exists() else 'not analysed'}")
+        rp = game.output / f"{sid}_ball_rallies.csv"
+        done = out.exists() and "state" in pd.read_csv(out, nrows=0)  # older files hold single reads: redo them
+        if not (src.exists() and rp.exists()) or done:
+            print(f"[{sid}] {'done already' if done else 'not analysed'}")
             continue
-        fps = json.loads((game.set(sid).work / "meta.json").read_text())["fps"]
-        d = read_touches(str(game.video_for(sid)), pd.read_csv(src), fps)
+        meta = game.set(sid).work
+        fps = json.loads((meta / "meta.json").read_text())["fps"]
+        d, boxes, reads = read_touches(str(game.video_for(sid)), pd.read_csv(src), fixes.apply(sid, pd.read_csv(rp)), fps,
+                                       roster_of(game.set_config(sid).get("match") or sid))
+        boxes.to_csv(game.output / f"{sid}_ball_boxes.csv", index=False)
+        reads.to_csv(meta / "number_reads.csv", index=False)
         d.to_csv(out, index=False)
-        print(f"[{sid}] {len(d)} touches, number read for {d.number.notna().sum()} -> {out}")
+        print(f"[{sid}] {len(d)} near-team touches, number confirmed for {(d.state == 'confirmed').sum()} -> {out}")
 
 
 def cmd_reel(args):
@@ -651,7 +653,7 @@ def main(argv=None):
                       sets_opt=False)
     ov.add_argument("target", help="a set or a match id")
     ov.add_argument("--rallies", type=int, nargs="+", help="only these rally numbers (default: all)")
-    stage_parser("who", "nearest player and shirt number at each near-team touch; needs `actions`", cmd_who)
+    stage_parser("who", "who made each near-team touch and their shirt number; needs `actions`", cmd_who)
     rl = stage_parser("reel", "30-60 s hype reel cut to a hype song, best moment on the bass drop; needs `actions`",
                       cmd_reel)
     rl.add_argument("--song", default="", help="part of a hype song's file name")

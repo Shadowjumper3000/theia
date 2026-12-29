@@ -5,7 +5,7 @@ import pandas as pd
 from theia.actions import read_touches_csv
 from theia.paths import Game
 from theia.render import _score_text, _sequence, draw_overlay, one_serve, overlay_state, ring_sure, score_rallies_shown, touch_label, touch_team
-from theia.who import accepted_numbers, in_reach
+from theia.who import in_reach, nearest_person, sole_reach
 
 
 def test_unsure_action_is_just_a_touch():
@@ -21,14 +21,6 @@ def test_unsure_team_is_neutral():
     assert touch_team("A", 0.1) is None  # the grammar contradicts the team model
 
 
-def test_only_accepted_numbers_and_only_players_at_the_ball():
-    reads = lambda rows: pd.DataFrame(rows, columns=["frame", "number", "conf"])
-    parts = {"s1": reads([(1, 7, 0.9), (2, 7, 0.2), (3, 8, 0.9), (4, 9, 0.9), (5, 9, 0.9)]), "s2": reads([(6, np.nan, 0.0)])}
-    assert accepted_numbers(parts)["s1"] == {1: 7, 4: 9, 5: 9}  # 2: low confidence, 8: seen once
-    assert accepted_numbers(parts, {7: "x"})["s1"] == {1: 7}  # not on the roster
-    assert in_reach((0, 100, 50, 200), (25, 60)) and not in_reach((0, 100, 50, 200), (120, 150))
-
-
 def test_score_is_auto_without_a_sheet_and_an_unknown_winner_moves_nothing():
     R = pd.DataFrame({"rally": [1, 2, 3], "start_s": [0, 10, 20], "end_s": [5, 15, 25], "winner": ["A", None, "B"]})
     s = score_rallies_shown(R)
@@ -38,12 +30,22 @@ def test_score_is_auto_without_a_sheet_and_an_unknown_winner_moves_nothing():
     assert not s[2]["auto"] and s[2]["before"] == {"A": 0, "B": 4} and s[2]["after"] == {"A": 1, "B": 4}
 
 
-def test_ring_only_where_a_bystander_is_unlikely():
+def test_ring_only_when_exactly_one_person_can_reach_the_ball():
+    me, far = [500, 500, 560, 700], [900, 500, 960, 700]
+    assert sole_reach(np.array([me, far]), (530, 540)) == 0
+    assert sole_reach(np.array([me, [520, 480, 590, 690]]), (530, 540)) is None  # two people there
+    assert sole_reach(np.array([far]), (530, 540)) is None
+    assert sole_reach(np.array([me]), (575, 540)) is None  # beside the body
+    assert sole_reach(np.array([me]), (530, 660), "dig") == 0 and sole_reach(np.array([me]), (530, 660), "attack") is None
+    assert sole_reach(np.array([me]), (530, 420)) is None and in_reach(me, (530, 420))  # too far above the head
+
+
+def test_ring_only_on_large_players_at_the_ball():
     big, small = (500, 600, 620, 900), (500, 500, 560, 700)  # 300 and 200 px tall in a 1080p frame
-    assert ring_sure(big, (560, 640), 1080) and ring_sure(big, (560, 530), 1080)  # at the body, just above the head
-    assert not ring_sure(big, (560, 500), 1080)  # a third of a body above: probably someone far behind
-    assert in_reach(big, (560, 500))  # stats still count it
-    assert not ring_sure(small, (530, 540), 1080)  # small box: could be a bystander in front of the toucher
+    assert ring_sure(big, (560, 640), 1080) and ring_sure(big, (560, 530), 1080)
+    assert not ring_sure(big, (560, 500), 1080) and in_reach(big, (560, 500))
+    assert not ring_sure(small, (530, 540), 1080)
+    assert nearest_person(np.array([small, big]), (600, 640)) == 1
 
 
 def test_auto_score_says_so():
@@ -71,6 +73,7 @@ def test_old_csvs_keep_their_disagree_flag(tmp_path):
 
 
 def test_state_and_frame_from_saved_csvs(tmp_path, monkeypatch):
+    monkeypatch.setattr("theia.who.AUTO_COUNTS", True)
     monkeypatch.setenv("THEIA_HOME", str(tmp_path))
     video = tmp_path / "v.mp4"
     video.touch()
@@ -81,18 +84,18 @@ def test_state_and_frame_from_saved_csvs(tmp_path, monkeypatch):
     pd.DataFrame({"rally": [1], "start_s": [1.0], "end_s": [4.0], "winner": [None]}).to_csv(sp.out("ball_rallies.csv"), index=False)
     pd.DataFrame({"frame": [30, 60], "action": ["serve", "attack"], "action_p": [0.95, 0.3], "disagree_x": [False, False],
                   "decoded": ["serve", "attack"], "decoded_team": ["A", "A"], "p_a": [0.9, 0.5],
-                  "image_xy": ["(600, 300)", "(100, 100)"]}).to_csv(sp.out("ball_touches.csv"), index=False)
+                  "image_xy": ["(600, 300)", "(100, 100)"], "time_s": [1.0, 2.0]}).to_csv(sp.out("ball_touches.csv"), index=False)
     pd.DataFrame({"frame": [30, 60], "x1": [580, 580], "y1": [300, 300], "x2": [640, 640], "y2": [480, 480],
-                  "number": [7, 7], "conf": [0.9, 0.9]}).to_csv(sp.out("ball_players.csv"), index=False)
+                  "conf": [0.9, 0.9]}).to_csv(sp.out("ball_boxes.csv"), index=False)
+    pd.DataFrame({"frame": [30, 60], "number": [7, 7], "state": ["confirmed", "unknown"]}).to_csv(sp.out("ball_players.csv"), index=False)
     pd.DataFrame({"frame": [28, 29, 30, 32], "x": [1, 2, 3, 4], "y": [1, 2, 3, 4]}).to_csv(sp.work / "balls_vballnet.csv", index=False)
     s = overlay_state(g, "s1")
     serve, second = s["touches"]
     assert serve == {"f": 30, "label": "serve", "team": "A", "box": [580, 300, 640, 480], "number": 7}
     assert second == {"f": 60, "label": "touch", "team": None, "box": None, "number": None}  # nobody at the ball
     assert s["rallies"][0]["auto"] and s["rallies"][0]["winner"] is None
-    # a number that is not accepted (seen once): the ring stays, without a number
-    pd.DataFrame({"frame": [30], "x1": [580], "y1": [300], "x2": [640], "y2": [480], "number": [7],
-                  "conf": [0.9]}).to_csv(sp.out("ball_players.csv"), index=False)
+    # an unconfirmed number (and any CSV from before the track vote): the ring stays, without a number
+    pd.DataFrame({"frame": [30], "number": [7], "conf": [0.99]}).to_csv(sp.out("ball_players.csv"), index=False)
     first = overlay_state(g, "s1")["touches"][0]
     assert first["box"] and first["number"] is None
     # one hand-labelled touch spread over two candidates is shown once, at the one the model agrees with
