@@ -101,6 +101,6 @@ def test_fill_stride_bridges_only_neighbouring_samples():
 
 
 def test_render_imports_without_the_player_pipeline():
-    from theia.render import render_actions
+    from theia.render import render_rallies
 
-    assert callable(render_actions)
+    assert callable(render_rallies)

@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from . import auth, fixes, share, sheet, players
 from .paths import Game, home
 from .players import roster_of
+from .render import match_teams
 
 GAME_ID = "web"
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".webm"}
@@ -318,11 +319,10 @@ def read_csv(path: Path) -> list[dict]:
 
 
 def team_names(sid: str) -> dict:
-    """{"A": ours (near), "B": theirs} from a match title like "DUWO07 vs WSV"."""
+    """{"A": ours (near), "B": theirs} from a match title like "Us vs Them"."""
     g = game()
     t = g.load().get("matches", {}).get(match_of(sid), {}).get("title", "")
-    parts = re.split(r"\s+vs\.?\s+", t, maxsplit=1, flags=re.I)
-    return {"A": parts[0], "B": parts[1]} if len(parts) == 2 else {"A": "Team A", "B": "Team B"}
+    return match_teams(t)
 
 
 def set_label(sid: str) -> str:
@@ -443,33 +443,12 @@ def api_xlsx(sid: str):
 
 @app.get("/api/sets/{sid}/overlay")
 def api_overlay(sid: str):
-    """What the analysis view draws over the video: the ball near each rally, and the player (box, shirt number) at each touch."""
-    from .who import vote
+    """What the analysis view draws over the video: the same state the burned-in overlay uses."""
+    from .render import overlay_state
 
     g = game()
     g.set_config(sid)
-    out, sp = home() / "output" / GAME_ID, g.set(sid)
-    meta = json.loads((sp.work / "meta.json").read_text())
-    fps = meta["fps"]
-    res = {"w": meta["width"], "h": meta["height"], "fps": fps, "ball": [], "touches": []}
-    rp, bp = out / f"{sid}_ball_rallies.csv", sp.work / "balls_vballnet.csv"
-    if rp.exists() and bp.exists():
-        R, B = pd.read_csv(rp), pd.read_csv(bp).drop_duplicates("frame")
-        keep = np.zeros(len(B), bool)
-        for r in R.itertuples():
-            keep |= B.frame.between((r.start_s - 1.5) * fps, (r.end_s + 1.5) * fps).to_numpy()
-        B = B[keep]
-        res["ball"] = [[int(f), int(x), int(y)] for f, x, y in zip(B.frame, B.x, B.y)]
-    pf, tf = out / f"{sid}_ball_players.csv", out / f"{sid}_ball_touches.csv"
-    if pf.exists() and tf.exists():
-        P, T = pd.read_csv(pf), pd.read_csv(tf)
-        team = dict(zip(T.frame, T.decoded_team))
-        known = set(vote(P))
-        for r in P.itertuples():
-            num = int(r.number) if pd.notna(r.number) and int(r.number) in known and r.conf >= 0.3 else None
-            res["touches"].append({"f": int(r.frame), "box": [int(r.x1), int(r.y1), int(r.x2), int(r.y2)],
-                                   "team": team.get(r.frame), "number": num})
-    return res
+    return overlay_state(g, sid)
 
 
 @app.get("/api/sets/{sid}/video")
@@ -556,7 +535,7 @@ def api_player_reel(pid: int):
     return j
 
 
-from .actions import legal_score, our_team_is_a, rally_reasons, set_end_index, set_target  # noqa: E402
+from .actions import human_anchors, legal_score, our_team_is_a, rally_reasons, read_touches_csv, set_end_index, set_target  # noqa: E402
 
 
 def match_sets(mid: str) -> list[str]:
@@ -566,12 +545,7 @@ def match_sets(mid: str) -> list[str]:
 
 def human_labels(sid: str) -> pd.DataFrame:
     """One row per hand-labelled touch (the anchor of each label group)."""
-    f = game().root / f"{sid}_touch_labels.csv"
-    if not f.exists():
-        return pd.DataFrame(columns=["frame", "label", "team"])
-    h = pd.read_csv(f)
-    h["group"] = h["group"].fillna(h.frame) if "group" in h else h.frame
-    return h[h.frame == h.group][["frame", "label", "team"]]
+    return human_anchors(game().root / f"{sid}_touch_labels.csv")
 
 
 def our_labels(sid: str, fps: float) -> pd.DataFrame:
@@ -606,18 +580,13 @@ def touch_entries(t: pd.DataFrame, H: pd.DataFrame, a: int, b: int, fps: float, 
 
 
 def shirt_numbers(mid: str) -> tuple[dict, dict]:
-    """({set: {frame: number}}, {number: name}): the numbers read at least twice in the match (and on the
-    scoresheet roster if there is one) and the roster's names."""
-    from .who import vote
+    """({set: {frame: number}}, {number: name}): the accepted reads (who.accepted_numbers) and the roster's names."""
+    from .who import accepted_numbers
 
     out = home() / "output" / GAME_ID
     names = roster_of(mid)
     P = {sid: pd.read_csv(out / f"{sid}_ball_players.csv") for sid in match_sets(mid) if (out / f"{sid}_ball_players.csv").exists()}
-    if not P:
-        return {}, names
-    keep = set(vote(pd.concat(P.values())))
-    keep = {n for n in keep if n in names} if names else keep
-    return {sid: {int(r.frame): int(r.number) for r in p.itertuples() if r.number in keep} for sid, p in P.items()}, names
+    return accepted_numbers(P, names), names
 
 
 def match_rallies(mid: str) -> list[dict]:
@@ -633,7 +602,7 @@ def match_rallies(mid: str) -> list[dict]:
             continue
         R = fixes.apply(sid, pd.read_csv(rp))
         why = rally_reasons(R, pos)
-        T = pd.read_csv(tp) if tp.exists() else pd.DataFrame(columns=["frame", "decoded", "decoded_team"])
+        T = read_touches_csv(tp) if tp.exists() else pd.DataFrame(columns=["frame", "decoded", "decoded_team"])
         if "disagree" not in T:
             T["disagree"] = False
         fps = json.loads((g.set(sid).work / "meta.json").read_text())["fps"]

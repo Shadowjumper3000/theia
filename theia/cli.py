@@ -360,7 +360,6 @@ def cmd_actions(args):
         cands = pd.read_csv(sp.work / "candidates.csv").drop_duplicates("frame")[["frame", "image_xy"]]
         pred, _ = model.predict(inputs[sid]["frames"], inputs[sid]["img"], inputs[sid]["traj"], adjust=s.action_prior_strength)
         pred[["frame", "action", "action_p", "p_a", "p_touch", "p_serve", "img_action", "traj_action", "disagree", "uncertainty"]].to_csv(sp.work / "uncertainty.csv", index=False)
-        touches = touches.merge(pred[["frame", "disagree", "uncertainty"]], on="frame", how="left")
         touches = touches.merge(cands, on="frame", how="left").assign(time_s=(touches.frame / fps).round(2))
         touches.to_csv(sp.out("ball_touches.csv"), index=False)
         log = rally_log(rallies, fps)
@@ -371,12 +370,27 @@ def cmd_actions(args):
         print(f"[{sid}] {len(touches)} touches, {len(rallies)} rallies, score A {last['score_A']} - {last['score_B']} B"
               f" -> {sp.out('ball_rallies.csv')}")
         if args.render:
-            from .render import render_actions
+            render_set(game, sid)
 
-            video = render_actions(game.video_for(sid), inputs[sid]["meta"], touches, log,
-                                   pd.read_csv(sp.work / "balls_vballnet.csv"), sp.out("ball_actions.mp4"),
-                                   players=pd.read_csv(sp.out("ball_players.csv")) if sp.out("ball_players.csv").exists() else None)
-            print(f"[{sid}] video -> {video}")
+
+def render_set(game, sid: str, rallies: list[int] | None = None) -> None:
+    from .render import overlay_state, render_rallies
+
+    out = game.set(sid).out("ball_actions.mp4")
+    if render_rallies(game.video_for(sid), overlay_state(game, sid), out, rallies):
+        print(f"[{sid}] video -> {out}")
+    else:
+        print(f"[{sid}] no rallies to render: run `theia actions {game.id} {sid}` first, or check --rallies")
+
+
+def cmd_overlay(args):
+    """Rallies of a set (or of every set of a match) with the overlay and the video's sound, from the saved CSVs."""
+    game = Game.open(args.game)
+    sets = [args.target] if args.target in game.sets() else match_groups(game, [args.target]).get(args.target)
+    if not sets:
+        raise SystemExit(f"{args.target!r} is neither a set nor a match of {game.id}")
+    for sid in sets:
+        render_set(game, sid, args.rallies)
 
 
 def match_groups(game, ids: list[str]) -> dict[str, list[str]]:
@@ -391,8 +405,8 @@ def match_groups(game, ids: list[str]) -> dict[str, list[str]]:
     return groups
 
 
-def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple[int, int] | None = None
-                 ) -> tuple[list[dict], str]:
+def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple[int, int] | None = None,
+                 overlay: bool = True) -> tuple[list[dict], str]:
     """Analysed sets of a match as inputs for clips.make_*, and the match title. Rallies carry the manual fixes;
     ignored ones are dropped. With a scoresheet only rallies the sheet says `team` won are kept (an opponent's point
     is never a highlight; unmatched rallies are dropped as unverifiable). `player` = (shirt number, match's player id
@@ -400,6 +414,7 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
     import pandas as pd
 
     from . import fixes
+    from .render import overlay_state
     from .sheet import get as get_sheet, sheet_winners
     from .who import player_touches, vote
 
@@ -426,7 +441,8 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
                 continue
             mine = player_touches(P, pd.read_csv(t), player[0]).time_s.to_numpy()
             live = live[[bool(((mine >= x.start_s - 0.3) & (mine <= x.end_s + 0.3)).any()) for x in live.itertuples()]]
-        parts.append({"set": sid, "reject_times": [x["time_s"] for x in fixes.rejected(mid) if x["set"] == sid],
+        parts.append({"set": sid, "overlay": overlay_state(game, sid) if overlay else None,
+                      "reject_times": [x["time_s"] for x in fixes.rejected(mid) if x["set"] == sid],
                       "video": game.video_for(sid), "meta": json.loads((sp.work / "meta.json").read_text()),
                       "rallies": live, "rally_total": total, "touches": pd.read_csv(t), "player_times": mine if player else None,
                       "cands": pd.read_csv(sp.work / "candidates.csv"), "balls": pd.read_csv(sp.work / "balls_vballnet.csv")})
@@ -440,7 +456,7 @@ def cmd_clips(args):
 
     game = Game.open(args.game)
     for mid, sets in match_groups(game, args.sets).items():
-        parts, title = _match_parts(game, mid, sets, args.team)
+        parts, title = _match_parts(game, mid, sets, args.team, overlay=not args.no_overlay)
         if not parts:
             print(f"[{mid}] none of {sets} analysed: run `theia actions {game.id}` first")
             continue
@@ -482,7 +498,7 @@ def cmd_reel(args):
         parts = []
         for e in ent:
             sets = match_groups(game, [e["match"]]).get(e["match"], [])
-            parts += _match_parts(game, e["match"], sets, "A", (e["number"], args.player))[0]
+            parts += _match_parts(game, e["match"], sets, "A", (e["number"], args.player), not args.no_overlay)[0]
         out = game.output / f"player_{args.player}_reel.mp4"
         info = make_reel(parts, out, args.seed or str(args.player), pl["name"], args.length, "A", args.song) if parts else None
         if info is None:
@@ -490,7 +506,7 @@ def cmd_reel(args):
         print(f"[{pl['name']}] {info['length_s']}s reel -> {out}")
         return
     for mid, sets in match_groups(game, args.sets).items():
-        parts, title = _match_parts(game, mid, sets, args.team)
+        parts, title = _match_parts(game, mid, sets, args.team, overlay=not args.no_overlay)
         out = game.output / f"{mid}_reel.mp4"
         info = make_reel(parts, out, args.seed or mid, title, args.length, args.team, args.song) if parts else None
         if info is None:
@@ -631,6 +647,10 @@ def main(argv=None):
     cl.add_argument("--top", type=int, default=10, help="number of clips")
     cl.add_argument("--team", default="A", choices="AB", help="whose highlights (A = near the camera)")
     cl.add_argument("--max-s", type=float, default=4.0, help="clip length in seconds (short-form: keep it short)")
+    ov = stage_parser("overlay", "rallies with ball, touches, score and sound, from the saved CSVs", cmd_overlay,
+                      sets_opt=False)
+    ov.add_argument("target", help="a set or a match id")
+    ov.add_argument("--rallies", type=int, nargs="+", help="only these rally numbers (default: all)")
     stage_parser("who", "nearest player and shirt number at each near-team touch; needs `actions`", cmd_who)
     rl = stage_parser("reel", "30-60 s hype reel cut to a hype song, best moment on the bass drop; needs `actions`",
                       cmd_reel)
@@ -639,6 +659,8 @@ def main(argv=None):
     rl.add_argument("--seed", help="pick another song / take (default: the match id)")
     rl.add_argument("--team", default="A", choices="AB", help="whose highlights (A = near the camera)")
     rl.add_argument("--length", type=float, default=45.0, help="target seconds, 30-60")
+    for p_ in (cl, rl):
+        p_.add_argument("--no-overlay", action="store_true", help="plain cuts, nothing drawn on the video")
     stage_parser("label", "label touches with one key each (training data for actions)", per_set(stage_label))
     stage_parser("merge", "combine all analysed sets into the match stat sheet", cmd_merge, sets_opt=False)
 

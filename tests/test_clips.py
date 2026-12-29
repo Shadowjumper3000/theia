@@ -96,3 +96,23 @@ def test_squeaks_do_not_count_as_impacts():
     squeak[5 * sr:5 * sr + 4000] = np.sin(2 * np.pi * 3000 * t[:4000]) * 0.8  # a 250 ms squeak of equal peak level
     w = lambda a: hit_loudness_db(a, sr)[int(5 / 0.05):int(5.2 / 0.05)].max()
     assert w(ball) - w(squeak) > 25
+
+
+def test_overlaid_cut_keeps_the_sound(tmp_path):
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from theia.clips import cut
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    src, out = tmp_path / "src.mp4", tmp_path / "out.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=640x360:r=30:d=3", "-f", "lavfi", "-i",
+                    "sine=d=3", "-shortest", str(src)], check=True)
+    state = {"w": 640, "h": 360, "fps": 30, "teams": {"A": "Us", "B": "Them"}, "ball": [], "touches": [], "rallies": []}
+    cut(str(src), 1.0, 2.0, out, state=state)
+    kinds = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(out)],
+                           capture_output=True, text=True, check=True).stdout.split()
+    assert sorted(kinds) == ["audio", "video"]

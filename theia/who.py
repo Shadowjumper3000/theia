@@ -84,19 +84,36 @@ def vote(reads: pd.DataFrame, min_reads: int = 2) -> dict[int, float]:
 
 
 HYPE_ACTIONS = {"attack", "block", "dig", "serve"}
+MIN_CONF = 0.3
 
 
-def player_touches(P: pd.DataFrame, T: pd.DataFrame, number: int, min_conf: float = 0.3, tol: float = 0.25) -> pd.DataFrame:
+def accepted_numbers(parts: dict[str, pd.DataFrame], roster=()) -> dict[str, dict[int, int]]:
+    """{set: {touch frame: shirt number}} of the reads worth showing: the number was seen at least twice in the
+    match, this read is confident, and the number is on the scoresheet roster if there is one."""
+    if not parts:
+        return {}
+    keep = set(vote(pd.concat(parts.values())))
+    if roster:
+        keep &= set(roster)
+    return {sid: {int(r.frame): int(r.number) for r in p.itertuples() if r.number in keep and r.conf >= MIN_CONF}
+            for sid, p in parts.items()}
+
+
+def in_reach(box, ball, tol: float = 0.25) -> bool:
+    """The ball is at this person's box: inside it, up to half a body above the head, or within `tol` body heights."""
+    x1, y1, x2, y2 = box
+    bx, by = ball
+    h = y2 - y1
+    return bool(np.hypot(max(x1 - bx, bx - x2, 0), max(y1 - 0.5 * h - by, by - y2, 0)) <= tol * h)
+
+
+def player_touches(P: pd.DataFrame, T: pd.DataFrame, number: int, min_conf: float = MIN_CONF, tol: float = 0.25) -> pd.DataFrame:
     """(time_s, action) of touches that really are this shirt number's: the number was read confidently and the ball is
     at the person's box at the touch (inside it, up to half a body above the head, or within `tol` body heights).
     Looser matching in read_touches picks the nearest person, who may only be standing close to the ball."""
     d = P[(P.number == number) & (P.conf >= min_conf) & P.action.isin(HYPE_ACTIONS)].merge(T[["frame", "image_xy"]], on="frame")
     keep = []
     for r in d.itertuples():
-        bx, by = ast.literal_eval(r.image_xy)
-        h = r.y2 - r.y1
-        dx = max(r.x1 - bx, bx - r.x2, 0)
-        dy = max(r.y1 - 0.5 * h - by, by - r.y2, 0)
-        if np.hypot(dx, dy) <= tol * h:
+        if in_reach((r.x1, r.y1, r.x2, r.y2), ast.literal_eval(r.image_xy), tol):
             keep.append((r.time_s, r.action))
     return pd.DataFrame(keep, columns=["time_s", "action"])
