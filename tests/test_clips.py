@@ -41,6 +41,10 @@ def test_kills_blocks_and_aces_are_the_moments():
     assert abs(s.prev_s[0] - s.peak_s[0]) < 1e-6  # no touch before the attack in rally 1
 
 
+def test_a_lone_serve_is_not_an_ace():
+    assert _score(_rallies(1), [60], ["serve"], ["A"]).empty
+
+
 def test_the_last_touch_counts_when_the_rally_end_is_rounded_down():
     r = _rallies(1, end_s=[2.66])  # the reply at frame 80 is 2.667 s
     assert _score(r, [30, 55, 80], ["serve", "reception", "set"], ["A", "B", "B"]).empty

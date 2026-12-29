@@ -56,7 +56,7 @@ _COLUMNS = ["rally", "start_s", "end_s", "touches", "volume", "speed", "spike", 
 def point_touch(t: pd.DataFrame, team: str, start_s: float, fps: float):
     """The touch that made `team`'s point in a rally it won (`t`: the rally's touches in frame order), or None when
     the point was the opponent's error. It is `team`'s last touch, an attack (kill), a block or a serve (ace), and the
-    opponent gets at most one more touch that is no block (the failed dig or reception)."""
+    opponent gets at most one more touch that is no block (the failed dig or reception; an ace needs it)."""
     own = t[t.decoded_team == team]
     if own.empty:
         return None
@@ -64,8 +64,10 @@ def point_touch(t: pd.DataFrame, team: str, start_s: float, fps: float):
     after = t[t.frame > x.frame]
     if x.decoded not in _KIND or (after.decoded != "block").sum() > 1:
         return None
-    if x.decoded == "serve":  # an ace: the team did nothing but serve
-        return x if (own.decoded == "serve").all() else None
+    # an ace: the team did nothing but serve and the failed reception was seen. A lone serve is no evidence:
+    # it is often a long rally whose later touches the detector missed
+    if x.decoded == "serve":
+        return x if (own.decoded == "serve").all() and (after.decoded != "block").any() else None
     if x.frame / fps - start_s < 0.5:  # a serve the model took for something else
         return None
     # a kill only if both views see an attack: where they differ it is often a set, a dig or the opponent's hit
