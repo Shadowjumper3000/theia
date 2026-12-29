@@ -33,9 +33,10 @@ BALL_MODELS = {
     "RAVEL-9f": SRC / "work/web/bench/models/RAVEL-VB-013-9f.onnx",
 }
 
-# split by VIDEO, fixed before any tuning; each half has an endline and a side view
+# split by VIDEO, fixed before any tuning; each half has an endline and a raised end view. "raised end" is behind the
+# end line, off centre and higher than "corner". No video here is side-on: that camera is untested.
 VIEW = {"game_1": "endline", "game_2": "endline", "game_3": "endline", "game_4": "endline", "match_a_set1": "endline",
-        "match_b_set1": "side", "match_b_set4": "side", "training_4": "corner", "training_5": "corner"}
+        "match_b_set1": "raised end", "match_b_set4": "raised end", "training_4": "corner", "training_5": "corner"}
 TUNE = ["game_1", "match_b_set1", "training_4"]
 HELD = ["game_3", "match_a_set1", "match_b_set4", "training_5"]
 BALL_ONLY = {"tune": ["game_2"], "held": ["game_4"]}  # extra hand touch labels

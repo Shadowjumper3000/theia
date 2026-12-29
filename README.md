@@ -92,7 +92,8 @@ theia clips 2026-09-27_match                   # clips and `theia reel` carry th
 
 - The ball pass uses a second network when you put it in `models/vballnet/`:
   `VballNetGridV3_seq9_grayscale_20260908_225156.onnx` from [vball-net](https://github.com/asigatchov/vball-net)
-  (MIT). It is preferred wherever it sees the ball (held-out side view: ball recall 0.56 to 0.78, 18 frames). Without
+  (MIT). It is preferred wherever it sees the ball (held-out raised end view: ball recall 0.56 to 0.78, 18 frames;
+  a side-on camera is untested). Without
   the file (or with `"ball_grid_model": null`) the pass runs as before.
 - Every candidate is seen two ways: image crops around the ball (frozen MobileNet features)
   and the ball's trajectory over ±1 s. Each view gets ~62% of touch types; the two combined

@@ -153,7 +153,7 @@ def detect_ball(video: str | Path, out_csv: Path, start: int, end: int, frames: 
         if second.exists():
             balls = prefer(_detect_grid(video, second, start, end, threshold, threads), balls)
         else:
-            print(f"vballnet: {second} not found, using {path.name} alone (misses more balls, mostly in side views)")
+            print(f"vballnet: {second} not found, using {path.name} alone (misses more balls, mostly from a raised, off-centre camera)")
     balls.to_csv(out_csv, index=False)
     print(f"vballnet: ball in {len(balls)} frames")
     return out_csv
