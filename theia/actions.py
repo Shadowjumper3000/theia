@@ -410,6 +410,23 @@ def rallies_from_touches(touches: pd.DataFrame, fps: float, points: pd.DataFrame
 
 # ---------------------------------------------------------------- per set / per game
 
+def on_far_side(frames, fps: float, far: list) -> np.ndarray:
+    """True where our team plays on the far side (`far` = the set's [[from_s, to_s], ...] in game.json)."""
+    t = np.asarray(frames, dtype=float) / fps
+    return np.any([(t >= a) & (t < b) for a, b in far], axis=0) if far else np.zeros(len(t), dtype=bool)
+
+
+def our_team_is_a(df: pd.DataFrame, col: str, fps: float, far: list) -> pd.DataFrame:
+    """The models see sides (A = near the camera, B = far). Swap `col` while our team is on the far side, so that
+    from here on A = our team."""
+    m = on_far_side(df.frame, fps, far)
+    df = df.copy()
+    df.loc[m, col] = df.loc[m, col].map({"A": "B", "B": "A"}).fillna(df.loc[m, col])
+    if "p_a" in df:
+        df.loc[m, "p_a"] = 1 - df.loc[m, "p_a"]
+    return df
+
+
 def set_inputs(game, set_id: str) -> dict:
     """A set's candidates with image + trajectory features and labels. Builds the contact
     sheets and image features on first use (sheets need one pass over the video)."""
@@ -444,7 +461,7 @@ def set_inputs(game, set_id: str) -> dict:
     return {"meta": meta, "frames": cands.frame.to_numpy(), "img": np.stack(cands.x.to_list()), "traj": traj,
             "label": lab.label.to_numpy(), "team": lab.team.to_numpy(), "weight": lab.weight.to_numpy(),
             "human": lab.human.fillna(False).to_numpy(dtype=bool), "split": split_of(set_id, cands.frame, meta["fps"]),
-            "points": points}
+            "points": points, "far": game.set_config(set_id).get("far", [])}
 
 
 def train_game(inputs: dict[str, dict], use_all: bool = False) -> ActionModel:
@@ -485,4 +502,9 @@ def run_set(model: ActionModel, d: dict, s) -> tuple[pd.DataFrame, list]:
     pred, touch_p = model.predict(d["frames"], d["img"], d["traj"], adjust=s.action_prior_strength)
     touches = decode_touches(pred, touch_p, d["meta"]["fps"], s.action_rally_gap_s, s.action_touch_threshold,
                              s.action_touch_lo, s.action_hys_s, s.action_serve_thr)
-    return touches, rallies_from_touches(touches, d["meta"]["fps"], d["points"])
+    fps, far, points = d["meta"]["fps"], d.get("far", []), d["points"]
+    # swapped before the rallies are built: winner = next server then holds across a side change
+    touches = our_team_is_a(touches, "decoded_team", fps, far)
+    if len(points):
+        points = our_team_is_a(points, "team", fps, far)
+    return touches, rallies_from_touches(touches, fps, points)

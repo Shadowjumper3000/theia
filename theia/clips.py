@@ -49,7 +49,7 @@ def _other(team: str) -> str:
 
 
 def rally_signals(rallies: pd.DataFrame, touches: pd.DataFrame, cands: pd.DataFrame, speed: pd.Series,
-                  loud_db: np.ndarray, fps: float, team: str = "A", times=None) -> pd.DataFrame:
+                  loud_db: np.ndarray, fps: float, team: str = "A", times=None, reject=()) -> pd.DataFrame:
     """One row per attack of `team` (a spike candidate), from ball_rallies.csv, ball_touches.csv and
     candidates.csv (dv). Only points `team` won, and serves are not spikes. Signals of an attack:
       spike   ball speed change at the touch
@@ -86,6 +86,11 @@ def rally_signals(rallies: pd.DataFrame, touches: pd.DataFrame, cands: pd.DataFr
                     kill=x is not None and x.decoded == "attack" and x.frame == t.frame.max())
             continue
         atk = t[(t.decoded == "attack") & (t.decoded_team == team) & (t.frame / fps - r.start_s >= 0.5)]
+        if {"img_action", "traj_action"} <= set(atk.columns):  # a spike only if both views see an attack: where they differ it is often a set, a dig or the opponent's hit
+            atk = atk[(atk.img_action == "attack") & (atk.traj_action == "attack")]
+        if "p_a" in atk:  # and the team model must say the near team too: where it says the far team the grammar alone made it ours
+            atk = atk[atk.p_a >= 0.5]
+        atk = atk[[not any(abs(x / fps - q) < 0.5 for q in reject) for x in atk.frame]]  # moments a person rejected
         for x in atk.itertuples():
             row(r, x.frame / fps, x.dv, kill=x.frame == t.frame.max())
         if atk.empty:
@@ -123,7 +128,7 @@ def score_parts(parts: list[dict], team: str = "A", audio_sr: int = 16000) -> pd
         fps = p["meta"]["fps"]
         loud = hit_loudness_db(extract_audio(p["video"], 0.0, None, audio_sr), audio_sr)
         sig.append(rally_signals(p["rallies"], p["touches"], p["cands"], ball_speed(p["balls"], fps, p["meta"]["height"]),
-                                 loud, fps, team, p.get("player_times")).assign(set=p["set"]))
+                                 loud, fps, team, p.get("player_times"), p.get("reject_times", ())).assign(set=p["set"]))
         sig[-1]["match_rally"] = sig[-1].rally + offset  # numbering runs on across the match's videos
         offset += int(p.get("rally_total") or p["rallies"].rally.max())
     return rank_rallies(pd.concat(sig, ignore_index=True)) if sig else pd.DataFrame()

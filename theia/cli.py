@@ -149,7 +149,7 @@ def stage_ball(args, set_id: str):
 
     game, sp, cfg, court, s = _set_context(args, set_id)
     meta = json.loads((sp.work / "meta.json").read_text())
-    detect_ball(game.video_for(set_id), sp.work / "balls_vballnet.csv", meta["start"], meta["end"])
+    detect_ball(game.video_for(set_id), sp.work / "balls_vballnet.csv", meta["start"], meta["end"], sample_fps=s.ball_fps)
 
 
 def stage_numbers(args, set_id: str):
@@ -266,7 +266,7 @@ def stage_candidates(args, set_id: str):
     start, end = cfg["start"], cfg["end"] or total
     balls_csv = sp.work / "balls_vballnet.csv"
     if not balls_csv.exists():
-        detect_ball(video, balls_csv, start, end, threads=args.threads)
+        detect_ball(video, balls_csv, start, end, threads=args.threads, sample_fps=s.ball_fps)
     ball = build_ball_track(pd.read_csv(balls_csv), start, end, H, fps, s)
     # a lower bar than analyze's contacts: the action classifier weeds out non-touches well,
     # a touch without a candidate is lost for good
@@ -359,7 +359,7 @@ def cmd_actions(args):
         sp = game.set(sid)
         cands = pd.read_csv(sp.work / "candidates.csv").drop_duplicates("frame")[["frame", "image_xy"]]
         pred, _ = model.predict(inputs[sid]["frames"], inputs[sid]["img"], inputs[sid]["traj"], adjust=s.action_prior_strength)
-        pred[["frame", "action", "action_p", "p_a", "img_action", "traj_action", "disagree", "uncertainty"]].to_csv(sp.work / "uncertainty.csv", index=False)
+        pred[["frame", "action", "action_p", "p_a", "p_touch", "p_serve", "img_action", "traj_action", "disagree", "uncertainty"]].to_csv(sp.work / "uncertainty.csv", index=False)
         touches = touches.merge(pred[["frame", "disagree", "uncertainty"]], on="frame", how="left")
         touches = touches.merge(cands, on="frame", how="left").assign(time_s=(touches.frame / fps).round(2))
         touches.to_csv(sp.out("ball_touches.csv"), index=False)
@@ -374,7 +374,8 @@ def cmd_actions(args):
             from .render import render_actions
 
             video = render_actions(game.video_for(sid), inputs[sid]["meta"], touches, log,
-                                   pd.read_csv(sp.work / "balls_vballnet.csv"), sp.out("ball_actions.mp4"))
+                                   pd.read_csv(sp.work / "balls_vballnet.csv"), sp.out("ball_actions.mp4"),
+                                   players=pd.read_csv(sp.out("ball_players.csv")) if sp.out("ball_players.csv").exists() else None)
             print(f"[{sid}] video -> {video}")
 
 
@@ -425,7 +426,8 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
                 continue
             mine = player_touches(P, pd.read_csv(t), player[0]).time_s.to_numpy()
             live = live[[bool(((mine >= x.start_s - 0.3) & (mine <= x.end_s + 0.3)).any()) for x in live.itertuples()]]
-        parts.append({"set": sid, "video": game.video_for(sid), "meta": json.loads((sp.work / "meta.json").read_text()),
+        parts.append({"set": sid, "reject_times": [x["time_s"] for x in fixes.rejected(mid) if x["set"] == sid],
+                      "video": game.video_for(sid), "meta": json.loads((sp.work / "meta.json").read_text()),
                       "rallies": live, "rally_total": total, "touches": pd.read_csv(t), "player_times": mine if player else None,
                       "cands": pd.read_csv(sp.work / "candidates.csv"), "balls": pd.read_csv(sp.work / "balls_vballnet.csv")})
     m = game.load().get("matches", {}).get(mid, {})

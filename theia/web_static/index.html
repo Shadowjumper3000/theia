@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Theia</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap">
 <link rel="stylesheet" href="/static/common.css"></head><body>
 <nav id="nav"><span class="brand">Theia</span><div class="tabs"><button data-v="lib" class="on">Matches</button><button data-v="ana">Analytics</button><button data-v="pla">Players</button><button data-v="lab">Label</button><button data-v="shr">Shares</button></div><span class="sp"></span>
  <button onclick="cmdOpen()" aria-label="Search and commands">Search<kbd>Ctrl K</kbd></button><button id="stat" class="hidden" onclick="drawer()"></button><button class="go" onclick="$('#add').classList.toggle('hidden')">Add videos</button><button onclick="postj('/logout').then(()=>location='/login')">Sign out</button></nav>
@@ -33,6 +33,7 @@
   <div id="uout"></div></div></div>
 </section>
 
+<section id="rev" class="hidden"><div id="revbody"></div></section>
 <section id="lab" class="hidden">
  <div class="panel"><h2>Candidate</h2><div class="in">
   <div id="lhead"></div><div id="leval" class="mut" style="margin:4px 0 8px"></div>
@@ -47,12 +48,12 @@
 </main>
 <dialog id="cmd" aria-label="Command menu"><input id="cmdq" role="combobox" aria-expanded="true" aria-controls="cmdl" aria-label="Command or match" placeholder="Go to a view, match or action" autocomplete="off"><div id="cmdl" role="listbox"></div></dialog>
 <div id="drawer" class="hidden"><table id="jobt"></table><pre id="joblog" class="hidden"></pre></div>
-<script src="/static/common.js"></script><script>
+<script src="/static/common.js"></script><script src="/static/review.js"></script><script>
 let rallies={},sets=[],view='lib',cur=null,logJob=null,matches=[],q='',prevRun=0,skipped=[],lastLab=null,ball=null;
 document.querySelectorAll('nav [data-v]').forEach(a=>a.onclick=()=>show(a.dataset.v));
 document.addEventListener('play',e=>document.querySelectorAll('video').forEach(v=>{if(v!==e.target)v.pause()}),true);
-function show(v,pop){document.querySelectorAll('video').forEach(v=>v.pause());view=v;if(!pop&&location.hash!='#'+v)history.pushState(null,'','#'+v);
- const swap=()=>{$('main').classList.toggle('wide',v=='lab');document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('hidden',s.id!=v));
+function show(v,pop){if(v=='rev'&&!rev)v='lib';document.querySelectorAll('video').forEach(v=>v.pause());view=v;if(!pop&&location.hash!='#'+v)history.pushState(null,'','#'+v);
+ const swap=()=>{$('main').classList.toggle('wide',v=='lab'||v=='rev');document.querySelectorAll('main>section').forEach(s=>s.classList.toggle('hidden',s.id!=v));
  document.querySelectorAll('nav [data-v]').forEach(a=>a.classList.toggle('on',a.dataset.v==v))};
  if(document.startViewTransition&&!matchMedia('(prefers-reduced-motion:reduce)').matches)document.startViewTransition(swap);else swap();
  if(v=='lib')loadMatches();if(v=='ana')anaInit();if(v=='lab')labNext();if(v=='pla')loadPlayers();if(v=='shr')loadShares()}
@@ -113,7 +114,7 @@ function openMatch(id){const m=matches.find(x=>x.id==id),b=$('#mb_'+id);if(!b||b
  sheetPanel(id);loadRallies(id)}
 async function openSet(mid,sid){const m=matches.find(x=>x.id==mid),v=m.videos.find(x=>x.id==sid),b=$(`#sb_${mid}_${sid}`);if(b.dataset.done)return;b.dataset.done=1;
  const opt=k=>`<option value="${k}"${v.actual==k?' selected':''}>${m.teams[k]}</option>`,st=sets.find(s=>s.id==sid)||{};
- b.innerHTML=`<div class="row"><button onclick="toggleSet('${mid}','${sid}')">Watch this set</button>${editMode?`Won by <select onchange="put('/sets/${sid}/winner',{winner:this.value}).then(loadMatches)"><option value="">?</option>${opt('A')}${opt('B')}</select>
+ b.innerHTML=`<div class="row"><button class="go" onclick="revOpen('${mid}','${sid}')">Analysis view</button><button onclick="toggleSet('${mid}','${sid}')">Watch this set</button>${editMode?`Won by <select onchange="put('/sets/${sid}/winner',{winner:this.value}).then(loadMatches)"><option value="">?</option>${opt('A')}${opt('B')}</select>
    Range in seconds ${rangeCells(st)} <button onclick="run('${sid}')">Run analysis</button> <a href="/api/sets/${sid}/xlsx" >Download xlsx</a>
    <button title="Remove from this match" onclick="untag('${mid}','${sid}')">Untag</button>`:''}</div>
   <div id="fs_${mid}_${sid}"></div><div id="lk_${mid}_${sid}"></div>
@@ -143,7 +144,7 @@ function hlRender(mid){const b=$('#hl_'+mid),d=hlData[mid],sel=hlSel[mid],m=matc
  const vis=d.filter(c=>(!sel.p||c.numbers.includes(+sel.p))&&(!sel.t||c.type==sel.t));
  b.innerHTML=`<div class="panel" style="margin:8px 0"><h2>Highlights</h2><div class="in"><div class="row">Player <select onchange="hlSel['${mid}'].p=this.value;hlRender('${mid}')"><option value="">all</option>${[...ppl].sort((a,b)=>a[0]-b[0]).map(([n,nm])=>`<option value="${n}"${sel.p==n?' selected':''}>#${n} ${esc(nm||'')}</option>`).join('')}</select>
   Type <select onchange="hlSel['${mid}'].t=this.value;hlRender('${mid}')"><option value="">all</option>${types.map(t=>`<option${sel.t==t?' selected':''}>${t}</option>`).join('')}</select><button onclick="$('#hl_${mid}').innerHTML=''">Close</button></div>
-  ${vis.length?vis.map(c=>`<div class="mut">Rally ${c.rally}, ${c.type}${c.players.length?', '+c.players.map(p=>'#'+p.number+(p.name?' '+esc(p.name):'')).join(', '):''} <button onclick="shareDlg({kind:'clip',match:'${mid}',name:'${c.file}'},'this clip')">Share</button></div>
+  ${vis.length?vis.map(c=>`<div class="mut">Rally ${c.rally}, ${c.type}${c.players.length?', '+c.players.map(p=>'#'+p.number+(p.name?' '+esc(p.name):'')).join(', '):''} <button onclick="shareDlg({kind:'clip',match:'${mid}',name:'${c.file}'},'this clip')">Share</button> <button title="Not the near team's attack: leave this moment out of clips and reels" onclick="postj('/matches/${mid}/highlights/${c.file}/reject',{}).then(()=>hlOpen('${mid}').then(()=>hlOpen('${mid}'))).catch(fail)">Not our attack</button></div>
    <video controls preload="none" src="/api/matches/${mid}/clips/${c.file}"></video>`).join(''):'<p class="mut">No highlight matches this filter.</p>'}</div></div>`}
 async function untag(mid,sid){const title=matches.find(x=>x.id==mid).title,set=t=>put(`/sets/${sid}/match`,{title:t}).then(()=>{loadMatches();refresh()});
  try{await set('');toast('Video removed from the match',()=>set(title))}catch(e){fail(e)}}

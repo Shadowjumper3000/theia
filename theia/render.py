@@ -4,17 +4,21 @@ from __future__ import annotations
 import shutil
 import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
 
-from .analyze import Analysis
 from .court import COURT_LINES, LENGTH, NET_X, WIDTH
+
+if TYPE_CHECKING:  # annotations only: render_actions must not need the player pipeline
+    from .analyze import Analysis
 
 PX = 40  # pixels per metre on the map
 MARGIN = 3.0  # metres of free zone drawn around the court
 TEAM_BGR = {"A": (60, 60, 230), "B": (230, 140, 40)}
 BALL_BGR = (0, 230, 255)
+RING_BGR = {"A": (248, 189, 56), "B": (106, 114, 244)}  # analysis view colours: cyan-blue, coral
 MAP_W, MAP_H = int((LENGTH + 2 * MARGIN) * PX), int((WIDTH + 2 * MARGIN) * PX) + 50  # +50 scoreboard strip
 
 
@@ -181,7 +185,7 @@ def render(video: str | Path, a: Analysis, out_path: str | Path, side_by_side: b
 # ---------------------------------------------------------------- learned actions overlay
 
 def render_actions(video: str, meta: dict, touches, rallies, balls, out: Path, pad_s: float = 2.0,
-                   width: int = 1280) -> Path:
+                   width: int = 1280, players=None) -> Path:
     """Source video cut to the rallies of `theia actions`, with the ball, each touch's action
     and team as it happens, the rally's sequence so far and the running score."""
     import pandas as pd
@@ -190,6 +194,7 @@ def render_actions(video: str, meta: dict, touches, rallies, balls, out: Path, p
     scale = width / meta["width"]
     size = (width, int(round(meta["height"] * scale)))
     ball = balls.groupby("frame")[["x", "y"]].first()
+    ring = {int(r.frame): r for r in players.itertuples()} if players is not None and len(players) else {}
     pad = int(pad_s * fps)
     segs = []
     prev = {"A": 0, "B": 0}
@@ -214,25 +219,43 @@ def render_actions(video: str, meta: dict, touches, rallies, balls, out: Path, p
             if not ok:
                 break
             img = cv2.resize(img, size)
-            if f in ball.index:
-                bx, by = ball.loc[f]
-                cv2.circle(img, (int(bx * scale), int(by * scale)), 14, BALL_BGR, 2, cv2.LINE_AA)
+            for k in range(8, -1, -1):  # ball: glowing dot with a short fading trail
+                if f - 2 * k in ball.index:
+                    bx, by = ball.loc[f - 2 * k]
+                    _dot(img, (int(bx * scale), int(by * scale)), 7 if k == 0 else 3, (43, 212, 255), 1.0 if k == 0 else 0.5 * (1 - k / 9))
             done = rt[rt.frame <= f]
-            if len(done):  # the latest touch, centred under the top bar, for a second
+            if len(done):
                 t = done.iloc[-1]
-                if f - t.frame < fps:
-                    text = f"{t.decoded_team} {t.decoded}"
-                    (w, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 1.2, 2)
-                    _tag(img, text, ((size[0] - w) // 2, 94), TEAM_BGR[t.decoded_team], 1.2)
+                if f - t.frame < 1.2 * fps:  # the player at the touch: ring on the floor, number and action
+                    col = RING_BGR.get(t.decoded_team, RING_BGR["A"])
+                    p = ring.get(int(t.frame))
+                    text = ACTION_NAME.get(t.decoded, t.decoded)
+                    if p is not None:
+                        x1, y1, x2, y2 = (float(p.x1) * scale, float(p.y1) * scale, float(p.x2) * scale, float(p.y2) * scale)
+                        cx, rw = int((x1 + x2) / 2), max(18, int((x2 - x1) * 0.75))
+                        shade = img.copy()
+                        cv2.ellipse(shade, (cx, int(y2)), (rw, int(rw * 0.3)), 0, 0, 360, col, -1, cv2.LINE_AA)
+                        cv2.addWeighted(shade, 0.3, img, 0.7, 0, img)
+                        cv2.ellipse(img, (cx, int(y2)), (rw, int(rw * 0.3)), 0, 0, 360, col, 2, cv2.LINE_AA)
+                        if pd.notna(p.number):
+                            text = f"#{int(p.number)} {text}"
+                        _chip(img, text, cx, int(y1) - 14, col)
+                    else:
+                        _chip(img, text, size[0] // 2, 110, col)
             score = before if f <= int(round(r.end_s * fps)) else {"A": int(r.score_A), "B": int(r.score_B)}
-            head = f"rally {r.rally}   {r.serving_team} serves   A {score['A']} - {score['B']} B"
+            live = f <= int(round(r.end_s * fps)) + int(1.2 * fps)
+            frac = min(1.0, max(0.0, (f / fps - r.start_s) / max(1.0, r.end_s - r.start_s)))
+            _card(img, 14, 14, 270, 74)
+            cv2.putText(img, "THEIA ANALYSIS", (30, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (210, 210, 210), 1, cv2.LINE_AA)
+            cv2.circle(img, (34, 58), 6, (160, 214, 76) if live else (163, 134, 124), -1, cv2.LINE_AA)
+            cv2.putText(img, "RALLY LIVE" if live else "POINT", (50, 66), cv2.FONT_HERSHEY_DUPLEX, 0.7, (255, 255, 255), 1, cv2.LINE_AA)
+            cv2.rectangle(img, (30, 78), (268, 81), (90, 90, 90), -1)
+            cv2.rectangle(img, (30, 78), (30 + int(238 * frac), 81), (160, 214, 76), -1)
+            head = f"Rally {r.rally}   A {score['A']} - {score['B']} B"
             if f > int(round(r.end_s * fps)) and isinstance(r.winner, str):
                 head += f"   point {r.winner}"
-            cv2.rectangle(img, (0, 0), (size[0], 44), (25, 25, 25), -1)
-            cv2.putText(img, head, (14, 31), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
-            seq = "  >  ".join(f"{t.decoded_team} {t.decoded}" for t in done.itertuples())[-110:]
-            cv2.rectangle(img, (0, size[1] - 36), (size[0], size[1]), (25, 25, 25), -1)
-            cv2.putText(img, seq, (14, size[1] - 11), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (230, 230, 230), 1, cv2.LINE_AA)
+            seq = "  >  ".join(f"{ACTION_NAME.get(t.decoded, t.decoded)}" for t in done.itertuples())[-70:]
+            _pill(img, 14, size[1] - 52, head + ("   |   " + seq if seq else ""))
             writer.write(img)
     cap.release()
     writer.release()
@@ -243,6 +266,44 @@ def render_actions(video: str, meta: dict, touches, rallies, balls, out: Path, p
     else:
         raw.rename(out)
     return out
+
+
+ACTION_NAME = {"reception": "pass", "attack": "spike", "free-ball": "free ball"}
+
+
+def _round(img, x, y, w, h, color, alpha):
+    """Filled rounded rectangle blended over the frame."""
+    shade, r = img.copy(), h // 2 if h < 40 else 12
+    cv2.rectangle(shade, (x + r, y), (x + w - r, y + h), color, -1)
+    cv2.rectangle(shade, (x, y + r), (x + w, y + h - r), color, -1)
+    for cx, cy in ((x + r, y + r), (x + w - r, y + r), (x + r, y + h - r), (x + w - r, y + h - r)):
+        cv2.circle(shade, (cx, cy), r, color, -1, cv2.LINE_AA)
+    cv2.addWeighted(shade, alpha, img, 1 - alpha, 0, img)
+
+
+def _card(img, x, y, w, h):
+    _round(img, x, y, w, h, (30, 21, 12), 0.78)
+
+
+def _pill(img, x, y, text):
+    (w, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+    _round(img, x, y, w + 28, 30, (30, 21, 12), 0.78)
+    cv2.putText(img, text, (x + 14, y + 20), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
+
+
+def _chip(img, text, cx, y, color):
+    (w, _), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
+    _round(img, cx - w // 2 - 8, y - 22, w + 16, 24, color, 1.0)
+    cv2.putText(img, text, (cx - w // 2, y - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (16, 24, 7), 2, cv2.LINE_AA)
+
+
+def _dot(img, c, r, color, alpha):
+    glow = img.copy()
+    cv2.circle(glow, c, r * 2, color, -1, cv2.LINE_AA)
+    cv2.addWeighted(glow, 0.35 * alpha, img, 1 - 0.35 * alpha, 0, img)
+    solid = img.copy()
+    cv2.circle(solid, c, r, color, -1, cv2.LINE_AA)
+    cv2.addWeighted(solid, alpha, img, 1 - alpha, 0, img)
 
 
 def _tag(img, text, org, color, scale):

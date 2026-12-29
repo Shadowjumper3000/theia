@@ -19,6 +19,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -440,6 +441,37 @@ def api_xlsx(sid: str):
                     headers={"Content-Disposition": f'attachment; filename="{re.sub(r"[^A-Za-z0-9]+", "_", set_label(sid)).strip("_").lower()}_data.xlsx"'})
 
 
+@app.get("/api/sets/{sid}/overlay")
+def api_overlay(sid: str):
+    """What the analysis view draws over the video: the ball near each rally, and the player (box, shirt number) at each touch."""
+    from .who import vote
+
+    g = game()
+    g.set_config(sid)
+    out, sp = home() / "output" / GAME_ID, g.set(sid)
+    meta = json.loads((sp.work / "meta.json").read_text())
+    fps = meta["fps"]
+    res = {"w": meta["width"], "h": meta["height"], "fps": fps, "ball": [], "touches": []}
+    rp, bp = out / f"{sid}_ball_rallies.csv", sp.work / "balls_vballnet.csv"
+    if rp.exists() and bp.exists():
+        R, B = pd.read_csv(rp), pd.read_csv(bp).drop_duplicates("frame")
+        keep = np.zeros(len(B), bool)
+        for r in R.itertuples():
+            keep |= B.frame.between((r.start_s - 1.5) * fps, (r.end_s + 1.5) * fps).to_numpy()
+        B = B[keep]
+        res["ball"] = [[int(f), int(x), int(y)] for f, x, y in zip(B.frame, B.x, B.y)]
+    pf, tf = out / f"{sid}_ball_players.csv", out / f"{sid}_ball_touches.csv"
+    if pf.exists() and tf.exists():
+        P, T = pd.read_csv(pf), pd.read_csv(tf)
+        team = dict(zip(T.frame, T.decoded_team))
+        known = set(vote(P))
+        for r in P.itertuples():
+            num = int(r.number) if pd.notna(r.number) and int(r.number) in known and r.conf >= 0.3 else None
+            res["touches"].append({"f": int(r.frame), "box": [int(r.x1), int(r.y1), int(r.x2), int(r.y2)],
+                                   "team": team.get(r.frame), "number": num})
+    return res
+
+
 @app.get("/api/sets/{sid}/video")
 def api_video(sid: str, kind: str = "preview"):
     """Browser-playable video (HEVC originals are not): the H.264 preview, or the rendered rally cut."""
@@ -524,7 +556,7 @@ def api_player_reel(pid: int):
     return j
 
 
-from .actions import legal_score, rally_reasons, set_end_index, set_target  # noqa: E402
+from .actions import legal_score, our_team_is_a, rally_reasons, set_end_index, set_target  # noqa: E402
 
 
 def match_sets(mid: str) -> list[str]:
@@ -540,6 +572,11 @@ def human_labels(sid: str) -> pd.DataFrame:
     h = pd.read_csv(f)
     h["group"] = h["group"].fillna(h.frame) if "group" in h else h.frame
     return h[h.frame == h.group][["frame", "label", "team"]]
+
+
+def our_labels(sid: str, fps: float) -> pd.DataFrame:
+    """Hand labels name sides (A = near); the match views want A = our team."""
+    return our_team_is_a(human_labels(sid), "team", fps, game().set_config(sid).get("far", []))
 
 
 def touch_entries(t: pd.DataFrame, H: pd.DataFrame, a: int, b: int, fps: float, nums: dict | None = None,
@@ -600,7 +637,7 @@ def match_rallies(mid: str) -> list[dict]:
         if "disagree" not in T:
             T["disagree"] = False
         fps = json.loads((g.set(sid).work / "meta.json").read_text())["fps"]
-        H = human_labels(sid)
+        H = our_labels(sid, fps)
         for i, r in enumerate(R.itertuples()):
             if r.winner in score and not r.ignore:
                 score[r.winner] += 1
@@ -609,7 +646,7 @@ def match_rallies(mid: str) -> list[dict]:
             rows.append({"n": int(r.rally) + offset, "set": sid, "rally": int(r.rally), "start_s": float(r.start_s),
                          "end_s": float(r.end_s), "serving_team": r.serving_team, "touches": int(r.touches),
                          "sequence": r.sequence, "winner": r.winner if r.winner in score else None, "end": r.end,
-                         "review": why[i], "next_start_s": nxt, "ignore": bool(r.ignore), "fixed": bool(r.fixed), "reviewed": bool(r.reviewed),
+                         "review": why[i], "next_start_s": nxt, "ignore": bool(r.ignore), "fixed": bool(r.fixed), "reviewed": bool(r.reviewed), "added": bool(r.added),
                          "score_A": score["A"], "score_B": score["B"],
                          "clip_a": max(0.0, float(r.start_s) - 4.0), "fps": fps,
                          "touch_list": touch_entries(t, H, int((r.start_s - 1) * fps),
@@ -633,7 +670,7 @@ def api_matches():
         videos = []
         for sid in sets:
             rs = [r for r in rallies if r["set"] == sid]
-            videos.append({"id": sid, "label": set_label(sid), "analysed": bool(rs), "rallies": len(rs),
+            videos.append({"id": sid, "label": set_label(sid), "analysed": bool(rs), "rallies": sum(1 for r in rs if not r["ignore"]),
                            "actual": g.set_config(sid).get("winner"), "flags": sum(1 for r in rs if r["flag"]),
                            "score_A": rs[-1]["score_A"] if rs else None, "score_B": rs[-1]["score_B"] if rs else None})
         prev = {"A": 0, "B": 0}
@@ -659,7 +696,7 @@ def api_matches():
         won = [v["actual"] for v in videos if v["actual"]]
         names = team_names(sets[0])
         res.append({"id": mid, "games_A": won.count("A"), "games_B": won.count("B"), "games_decided": len(won), "to_review": sum(1 for v in videos if v["review"]), "rallies_to_review": sum(1 for r in rallies if r["flag"]), "name": match_name(mid), "title": m.get("title", mid), "date": m.get("date"), "teams": names,
-                    "videos": videos, "rallies": len(rallies),
+                    "videos": videos, "rallies": sum(1 for r in rallies if not r["ignore"]),
                     "score_A": rallies[-1]["score_A"] if rallies else 0, "score_B": rallies[-1]["score_B"] if rallies else 0,
                     "reel": (out / f"{mid}_reel.mp4").exists(), "clips": read_csv(out / f"{mid}_clips" / "clips.csv"),
                     "first_set": sets[0]})
@@ -677,7 +714,9 @@ def with_flags(mid: str, rows: list[dict]) -> list[dict]:
     out = []
     for r in rows:
         info = st.get(r["n"])
-        if r["set"] in covered:
+        if r["added"]:
+            why = "added from the scoresheet: check the video time"
+        elif r["set"] in covered:
             why = {"mismatch": "does not agree with the scoresheet", "extra": "not on the scoresheet"}.get((info or {}).get("status"))
         else:
             why = "; ".join(r["review"]) or None
@@ -822,8 +861,11 @@ def api_highlights(mid: str):
     out = home() / "output" / GAME_ID
     nums, names = shirt_numbers(mid)
     res = []
+    bad = fixes.rejected(mid)
     for c in read_csv(out / f"{mid}_clips" / "clips.csv"):
         sid, pk = c["set"], float(c["peak_s"])
+        if any(x["set"] == sid and abs(x["time_s"] - pk) < 0.5 for x in bad):
+            continue
         tp = out / f"{sid}_ball_touches.csv"
         fps = json.loads((game().set(sid).work / "meta.json").read_text())["fps"]
         T = pd.read_csv(tp) if tp.exists() else pd.DataFrame(columns=["frame", "decoded", "decoded_team"])
@@ -840,6 +882,16 @@ def api_highlights(mid: str):
         res.append({"file": c["file"], "rally": c["match_rally"], "type": kind, "numbers": who,
                     "players": [{"number": n, "name": names.get(n)} for n in who]})
     return res
+
+
+@app.post("/api/matches/{mid}/highlights/{name}/reject")
+def api_reject_highlight(mid: str, name: str):
+    """This clip is not the near team's attack: never use that moment in clips or reels (takes effect on the next cut)."""
+    c = next((x for x in read_csv(home() / "output" / GAME_ID / f"{mid}_clips" / "clips.csv") if x["file"] == name), None)
+    if c is None or not re.fullmatch(r"[\w.-]+", mid):
+        raise HTTPException(404)
+    fixes.reject(mid, c["set"], float(c["peak_s"]))
+    return {"ok": True}
 
 
 @app.get("/api/matches/{mid}/reel")

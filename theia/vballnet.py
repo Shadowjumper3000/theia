@@ -37,10 +37,27 @@ def _peak(heat: np.ndarray, threshold: float, frame_w: int, frame_h: int):
     return m["m10"] / m["m00"] * sx, m["m01"] / m["m00"] * sy, w * sx, h * sy, float(heat.max())
 
 
+def fill_stride(balls: pd.DataFrame, stride: int) -> pd.DataFrame:
+    """Linear positions for the skipped frames between two sampled detections `stride` apart, so
+    everything downstream keeps seeing one row per video frame. A missed sample stays a gap."""
+    if stride < 2 or balls.empty:
+        return balls
+    a = balls.set_index("frame")
+    gap = np.diff(a.index.to_numpy(), append=-1)
+    rows = [balls]
+    for k in range(1, stride):
+        i = np.flatnonzero(gap == stride)
+        v = a.iloc[i].to_numpy() * (1 - k / stride) + a.iloc[i + 1].to_numpy() * (k / stride)
+        rows.append(pd.DataFrame(v, columns=a.columns).assign(frame=a.index[i] + k)[balls.columns])
+    return pd.concat(rows, ignore_index=True).sort_values("frame", ignore_index=True)
+
+
 def detect_ball(video: str | Path, out_csv: Path, start: int, end: int, frames: set[int] | None = None,
-                model: str = DEFAULT_MODEL, threshold: float = 0.5, threads: int | None = None) -> Path:
+                model: str = DEFAULT_MODEL, threshold: float = 0.5, threads: int | None = None,
+                sample_fps: float | None = None) -> Path:
     """Ball candidates for [start, end). `frames` limits work to frames of interest (e.g. play);
-    the two frames before each are decoded too because the network needs 3 in a row."""
+    the two frames before each are decoded too because the network needs 3 in a row. `sample_fps` runs the
+    network only that often (still on 3 neighbouring frames) and interpolates between."""
     import onnxruntime as ort
 
     path = Path(model) if Path(model).is_absolute() else models_root() / model
@@ -51,6 +68,9 @@ def detect_ball(video: str | Path, out_csv: Path, start: int, end: int, frames: 
     name = sess.get_inputs()[0].name
     cap = cv2.VideoCapture(str(video))
     W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    stride = max(1, round((cap.get(cv2.CAP_PROP_FPS) or 30.0) / sample_fps)) if sample_fps and frames is None else 1
+    if stride > 1:
+        frames = set(range(start, end, stride))
     cap.set(cv2.CAP_PROP_POS_FRAMES, start)
     buf: deque = deque(maxlen=3)
     rows = []
@@ -80,6 +100,7 @@ def detect_ball(video: str | Path, out_csv: Path, start: int, end: int, frames: 
         if (f - start) % 1000 == 0 and f > start:
             print(f"  vballnet frame {f}/{end}  {(f - start) / (time.time() - t0):.1f} fps", flush=True)
     cap.release()
-    pd.DataFrame(rows, columns=["frame", "x", "y", "w", "h", "conf"]).to_csv(out_csv, index=False)
+    balls = fill_stride(pd.DataFrame(rows, columns=["frame", "x", "y", "w", "h", "conf"]), stride)
+    balls.to_csv(out_csv, index=False)
     print(f"vballnet: ball in {len(rows)} frames")
     return out_csv

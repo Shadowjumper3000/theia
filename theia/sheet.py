@@ -274,11 +274,59 @@ def sheet_winners(mid: str, k: int, rallies: list[dict]) -> list[str | None]:
     return out
 
 
+def _match_all(n: int, m: int, g) -> list[tuple[int, int]]:
+    """Monotone pairing of every item of the shorter list (n points vs m rallies) with distinct items of the
+    longer, maximising the total gain g(i, j). Returns (i, j) pairs."""
+    swap = n > m
+    a, b = (m, n) if swap else (n, m)
+    gain = (lambda x, y: g(y, x)) if swap else g
+    f = [[0.0] * (b + 1) for _ in range(a + 1)]
+    for x in range(1, a + 1):
+        for y in range(1, b + 1):
+            f[x][y] = max(f[x][y - 1] if y > x else -1e9, f[x - 1][y - 1] + gain(x - 1, y - 1)) if y >= x else -1e9
+    out, x, y = [], a, b
+    while x > 0:
+        if y > x and f[x][y] == f[x][y - 1]:
+            y -= 1
+        else:
+            out.append((y - 1, x - 1) if swap else (x - 1, y - 1))
+            x, y = x - 1, y - 1
+    return out[::-1]
+
+
+def _place(k: int, lo: float, hi: float, cands) -> list[float]:
+    """Start times for k rallies somewhere in [lo, hi]: the likeliest serve candidates, at least 8 s apart, else even spacing."""
+    import numpy as np
+
+    c = [(t, p) for t, p in cands if lo + 2 <= t <= hi - 2]
+    if len(c) >= k:
+        best = {}
+        def go(i, left, last):  # choose `left` more candidates after index i, maximising the sum of log P(serve)
+            if left == 0:
+                return 0.0, []
+            if (i, left) in best:
+                return best[(i, left)]
+            res = (-1e9, [])
+            for j in range(i, len(c)):
+                if c[j][0] - last < 8 and last > -1e8:
+                    continue
+                v, rest = go(j + 1, left - 1, c[j][0])
+                v += float(np.log(max(c[j][1], 1e-4)))
+                if v > res[0]:
+                    res = (v, [c[j][0]] + rest)
+            best[(i, left)] = res
+            return res
+        v, pick = go(0, k, -1e9)
+        if len(pick) == k:
+            return pick
+    return [lo + (hi - lo) * (q + 1) / (k + 1) for q in range(k)]
+
+
 def apply_sheet(mid: str) -> dict:
-    """The scoresheet is the truth: where the analysis has a rally in the right place (next to rallies that match
-    exactly) but the wrong server or winner, set the sheet's values as a fix. Everything else (points the analysis
-    never found, rallies not on the sheet, mismatches in badly detected stretches) is only listed, in
-    output/web/review_<set>.md, for a person to look at. Returns per set what was fixed and listed."""
+    """The scoresheet is the truth. Between the rallies that already match it exactly, every sheet point gets exactly one
+    rally: the analysis's rallies in that stretch are paired with the sheet's points in order (server and winner are then
+    set from the sheet), surplus rallies are ignored, and points the analysis never found are added at the likeliest serve
+    time in the stretch (marked for a look, since the time is an estimate). Hand fixes are kept; earlier sheet fixes are redone."""
     import pandas as pd
 
     from . import fixes, web
@@ -292,29 +340,66 @@ def apply_sheet(mid: str) -> dict:
         rp = home() / "output" / "web" / f"{sid}_ball_rallies.csv"
         if not d or not d["points"] or not rp.exists():
             continue
-        R = pd.read_csv(rp)  # detection as it came out, not with earlier fixes
+        fixes.drop_source(sid, "sheet")
+        R = pd.read_csv(rp)  # detection as it came out
         rs = [{"start_s": x.start_s, "end_s": x.end_s, "serving_team": x.serving_team,
                "winner": x.winner if isinstance(x.winner, str) else "x", "n": int(x.rally), "touches": int(x.touches)} for x in R.itertuples()]
-        al = align_timed(d["points"], d.get("first", "A"), rs)
-        srv, fixed, later = serving(d["points"], d.get("first", "A")), 0, []
-        near_match = lambda q, di: 0 <= q + di < len(al) and al[q + di][0] == "match" and al[q + di][1] == al[q][1] + di and al[q + di][2] == al[q][2] + di
-        for q, (st, i, j) in enumerate(al):
-            if st == "mismatch" and (near_match(q, -1) or near_match(q, 1)):
-                fixes.save(sid, rs[j]["start_s"], {"serving_team": srv[i], "winner": d["points"][i], "source": "sheet"})
-                fixed += 1
-            elif st != "match":
-                later.append((st, i, j))
-        lines = [f"# {web.set_label(sid)}: analysis against the scoresheet\n", f"{len(d['points'])} sheet points ({d['score_A']}-{d['score_B']}), {len(rs)} rallies detected. "
-                 f"{sum(1 for a in al if a[0] == 'match')} match exactly, {fixed} fixed from the sheet, {len(later)} left for a person.\n"]
-        for st, i, j in later:
-            if st == "missing":
-                lines.append(f"- point {i + 1} ({srv[i]} served, {d['points'][i]} won): no rally detected")
-            elif st == "extra":
-                lines.append(f"- rally {rs[j]['n']} at {mm(rs[j]['start_s'])} ({rs[j]['touches']} touches): not on the sheet")
+        pts, first = d["points"], d.get("first", "A")
+        srv = serving(pts, first)
+        al = align_timed(pts, first, rs)
+        up = rp.parent.parent.parent / "work" / "web" / sid / "uncertainty.csv"
+        cands = []
+        if up.exists():
+            U = pd.read_csv(up)
+            if "p_serve" in U:
+                fps = json.loads((up.parent / "meta.json").read_text())["fps"]
+                cands = sorted(zip((U.frame / fps).tolist(), U.p_serve.tolist()))
+        pairs, ignored, added, notes = [], [], [], []
+        seg_I, seg_J, anchor_end = [], [], 0.0
+        def close(next_start):
+            nonlocal seg_I, seg_J
+            if seg_I or seg_J:
+                g = lambda i, j: (srv[seg_I[i]] == rs[seg_J[j]]["serving_team"]) + (pts[seg_I[i]] == rs[seg_J[j]]["winner"]) + 0.05 * min(rs[seg_J[j]]["touches"], 6)
+                pr = _match_all(len(seg_I), len(seg_J), g) if seg_I and seg_J else []
+                pairs.extend((seg_I[i], seg_J[j]) for i, j in pr)
+                used_i, used_j = {i for i, _ in pr}, {j for _, j in pr}
+                ignored.extend(seg_J[j] for j in range(len(seg_J)) if j not in used_j)
+                miss = [seg_I[i] for i in range(len(seg_I)) if i not in used_i]
+                # missing points go between the paired rallies around them
+                lo = anchor_end
+                if miss:
+                    hi = next_start
+                    times = _place(len(miss), lo, hi, cands)
+                    for i, t in zip(miss, times):
+                        added.append({"point": i, "start_s": round(t, 2), "end_s": round(min(t + 3.0, hi - 1.0), 2) if hi - t > 4 else round(t + 2.0, 2)})
+            seg_I, seg_J = [], []
+        for st, i, j in al:
+            if st == "match":
+                close(rs[j]["start_s"])
+                pairs.append((i, j))
+                anchor_end = rs[j]["end_s"]
             else:
-                lines.append(f"- rally {rs[j]['n']} at {mm(rs[j]['start_s'])}: analysis says serve {rs[j]['serving_team']} won {rs[j]['winner']}, point {i + 1} says serve {srv[i]} won {d['points'][i]}")
+                if i is not None:
+                    seg_I.append(i)
+                if j is not None:
+                    seg_J.append(j)
+        close(max(r["end_s"] for r in rs) + 30.0)
+        exact = 0
+        for i, j in pairs:
+            if srv[i] == rs[j]["serving_team"] and pts[i] == rs[j]["winner"]:
+                exact += 1
+            else:
+                fixes.save(sid, rs[j]["start_s"], {"serving_team": srv[i], "winner": pts[i], "source": "sheet"})
+        for j in ignored:
+            fixes.save(sid, rs[j]["start_s"], {"ignore": True, "source": "sheet"})
+        fixes.set_adds(sid, [{"start_s": a["start_s"], "end_s": a["end_s"], "serving_team": srv[a["point"]], "winner": pts[a["point"]]} for a in added])
+        lines = [f"# {web.set_label(sid)}: analysis against the scoresheet\n",
+                 f"{len(pts)} sheet points ({d['score_A']}-{d['score_B']}), {len(rs)} rallies detected: {exact} matched exactly, "
+                 f"{len(pairs) - exact} set from the sheet, {len(ignored)} ignored as not on the sheet, {len(added)} added from the sheet.\n"]
+        lines += [f"- ignored: rally {rs[j]['n']} at {mm(rs[j]['start_s'])} ({rs[j]['touches']} touches)" for j in ignored]
+        lines += [f"- added: point {a['point'] + 1} ({srv[a['point']]} served, {pts[a['point']]} won) at about {mm(a['start_s'])}: check the time" for a in added]
         (home() / "output" / "web" / f"review_{sid}.md").write_text("\n".join(lines) + "\n")
-        out[sid] = {"fixed": fixed, "left": len(later), "points": len(d["points"]), "rallies": len(rs)}
+        out[sid] = {"matched": exact, "fixed": len(pairs) - exact, "ignored": len(ignored), "added": len(added), "points": len(pts), "rallies": len(rs)}
     return out
 
 
