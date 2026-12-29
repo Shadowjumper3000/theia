@@ -82,6 +82,8 @@ class Settings:
 
     # --- ball ---
     ball_fps: float = 10.0  # frames per second the ball network looks at; positions between are interpolated
+    # second ball network, every frame, preferred where it sees the ball (file under models/; skipped if absent)
+    ball_grid_model: str | None = "vballnet/VballNetGridV3_seq9_grayscale_20260908_225156.onnx"
     ball_acquire_conf: float = 0.25
     ball_gate: float = 0.08  # max jump from prediction, fraction of frame height per frame
     ball_max_gap_s: float = 0.3  # interpolate across gaps up to this long
