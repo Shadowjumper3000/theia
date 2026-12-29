@@ -292,6 +292,31 @@ _GRAMMAR = {
 _START = {"serve": 1.0, "reception": 0.5, "dig": 0.01}
 
 
+SERVE_HIT_S = 1.5  # serve candidates this close together are one hit
+
+
+def serve_hit(serve: np.ndarray, frames: np.ndarray, p_serve: np.ndarray, fps: float
+              ) -> tuple[np.ndarray, np.ndarray]:
+    """One hit of a serve yields several candidates a few frames apart: keep mask over a rally's candidates that
+    leaves one of them (the likeliest serve) for the first such hit. Also returns the frames to start a rally
+    at: the one left over takes the hit's first, so rally start times (the key of hand fixes) do not move."""
+    keep = np.ones(len(frames), dtype=bool)
+    start = frames.copy()
+    idx = np.flatnonzero(serve)
+    if not len(idx):
+        return keep, start
+    later = np.flatnonzero(np.diff(frames[idx]) > SERVE_HIT_S * fps)
+    hit = idx[:later[0] + 1] if len(later) else idx
+    keep[hit[0]:hit[-1] + 1] = False
+    # nothing comes before a serve: one or two candidates ahead of a repeated hit are the toss, not a rally
+    if len(hit) > 1 and hit[0] <= 2:
+        keep[:hit[0]] = False
+    best = hit[p_serve[hit].argmax()]
+    start[best] = frames[hit[0] if keep[:hit[0]].any() else 0]
+    keep[best] = True
+    return keep, start
+
+
 def decode_rally(probs: np.ndarray, p_a: np.ndarray, floor: float = 1e-3) -> tuple[list[str], list[str]]:
     """Viterbi over one rally's touches, deciding action and team together. probs: (n,
     len(TOUCHES)) classifier probabilities (renormalised over touch classes); p_a: (n,)
@@ -306,6 +331,7 @@ def decode_rally(probs: np.ndarray, p_a: np.ndarray, floor: float = 1e-3) -> tup
     logp = np.log(np.clip(probs, floor, 1))
     emit = np.concatenate([logp + np.log(pa)[:, None], logp + np.log(1 - pa)[:, None]], axis=1)
     trans = np.array([[np.log(_GRAMMAR.get((a, b, ta == tb), floor)) for b, tb in states] for a, ta in states])
+    trans[:, [b == "serve" for b, _ in states]] = -np.inf  # a serve only opens a rally
     score = np.array([np.log(_START.get(a, floor)) for a, _ in states]) + emit[0]
     back = np.zeros((n, len(states)), dtype=int)
     for i in range(1, n):
@@ -349,14 +375,21 @@ def keep_touches(p: np.ndarray, frames: np.ndarray, fps: float, hi: float, lo: f
 def decode_touches(pred: pd.DataFrame, touch_p: np.ndarray, fps: float, gap_s: float = 4.0,
                    touch_threshold: float = 0.5, lo_threshold: float | None = None, hys_s: float = 3.0,
                    serve_threshold: float | None = None) -> pd.DataFrame:
-    """Keep likely touches (see keep_touches), split them into rallies at gaps, decode each with the grammar
-    (adds `decoded` action and `decoded_team`)."""
+    """Keep likely touches (see keep_touches), split them into rallies at gaps, merge the candidates of the serve
+    (see serve_hit) and decode each rally with the grammar (adds `decoded` action and `decoded_team`)."""
     keep = keep_touches(pred.p_touch.to_numpy(), pred.frame.to_numpy(), fps, touch_threshold, lo_threshold, hys_s)
     if serve_threshold is not None and "p_serve" in pred:  # a likely serve opens a rally even when P(touch) is low (far serves, aces)
         keep |= pred.p_serve.to_numpy() >= serve_threshold
     t = pred[keep].copy()
     pt = touch_p[keep]
     t["rally_seq"] = (t.frame.diff().fillna(0) > gap_s * fps).cumsum()
+    one, start = np.ones(len(t), dtype=bool), t.frame.to_numpy().copy()
+    for idx in t.groupby("rally_seq").indices.values():
+        g = t.iloc[idx]
+        if "p_serve" in g:
+            one[idx], start[idx] = serve_hit((g.action == "serve").to_numpy(), g.frame.to_numpy(), g.p_serve.to_numpy(), fps)
+    t["start_frame"] = start
+    t, pt = t[one].copy(), pt[one]
     t["decoded"] = ""
     t["decoded_team"] = ""
     for _, idx in t.groupby("rally_seq").indices.items():
@@ -390,7 +423,8 @@ def rallies_from_touches(touches: pd.DataFrame, fps: float, points: pd.DataFrame
               for r in g.itertuples()]
         if first != "serve":
             ts.insert(0, Touch(ts[0].frame, serving, serving, ts[0].court_xy, "serve"))
-        rallies.append(Rally(len(rallies) + 1, serving, ts, int(g.frame.iloc[0]), int(g.frame.iloc[-1]), "ball"))
+        rallies.append(Rally(len(rallies) + 1, serving, ts, int(g.start_frame.iloc[0] if "start_frame" in g else g.frame.iloc[0]),
+                             int(g.frame.iloc[-1]), "ball"))
     for r, nxt in zip(rallies, rallies[1:] + [None]):
         if nxt is not None and (nxt.start_frame - r.end_frame) / fps <= max_gap_s:
             r.winner = nxt.serving_team
