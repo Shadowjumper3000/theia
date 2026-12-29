@@ -4,7 +4,7 @@ import pandas as pd
 
 from theia.actions import read_touches_csv
 from theia.paths import Game
-from theia.render import _score_text, draw_overlay, overlay_state, ring_sure, score_rallies_shown, touch_label, touch_team
+from theia.render import _score_text, _sequence, draw_overlay, one_serve, overlay_state, ring_sure, score_rallies_shown, touch_label, touch_team
 from theia.who import accepted_numbers, in_reach
 
 
@@ -50,6 +50,18 @@ def test_auto_score_says_so():
     state = {"teams": {"A": "Us", "B": "Them"}}
     assert _score_text(state, {"A": 1, "B": 0}, True) == "Us 1 - 0 Them  auto"
     assert "auto" not in _score_text(state, {"A": 1, "B": 0}, False)
+
+
+def test_caption_drops_whole_actions():
+    assert _sequence(["serve", "touch", "block"], limit=17) == "touch  >  block"  # not "rve  >  touch  >  block"
+    assert _sequence([]) == ""
+
+
+def test_a_rally_shows_one_serve():
+    touch = lambda f, label="serve", box=None: {"f": f, "label": label, "box": box}
+    out = one_serve([touch(30), touch(37, box=[1]), touch(45), touch(60, "pass"), touch(300)],
+                    [{"start_s": 1.0, "end_s": 12.0}], 30)
+    assert [(t["f"], t["label"]) for t in out] == [(37, "serve"), (60, "pass"), (300, "touch")]
 
 
 def test_old_csvs_keep_their_disagree_flag(tmp_path):

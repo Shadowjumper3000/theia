@@ -249,6 +249,26 @@ def score_rallies_shown(rallies, points: str = "", matched: dict | None = None) 
     return out
 
 
+def one_serve(touches: list[dict], rallies: list[dict], fps: float) -> list[dict]:
+    """A rally has one serve. Repeats that follow on from it (several candidates of the same hit) are dropped, keeping
+    one with a ring if any has it; a "serve" further on is shown as a plain touch. The CSVs stay as they are."""
+    drop = set()
+    for r in rallies:
+        serves = [t for t in touches if t["label"] == "serve"
+                  and (r["start_s"] - 0.5) * fps <= t["f"] <= (r["end_s"] + POINT_S) * fps]
+        if not serves:
+            continue
+        hit = serves[:1]
+        for t in serves[1:]:
+            if t["f"] - hit[-1]["f"] <= LABEL_S * fps:
+                hit.append(t)
+            else:
+                t["label"] = "touch"
+        keep = next((t for t in hit if t["box"]), hit[0])
+        drop |= {id(t) for t in hit if t is not keep}
+    return [t for t in touches if id(t) not in drop]
+
+
 def overlay_state(game, sid: str) -> dict:
     """Everything the overlay shows for one set, from the saved CSVs: ball positions, touches and rallies."""
     import ast
@@ -332,12 +352,24 @@ def overlay_state(game, sid: str) -> dict:
         else:  # a touch the model missed
             add(int(h.frame), label, team)
     state["touches"].sort(key=lambda t: t["f"])
+    state["touches"] = one_serve(state["touches"], state["rallies"], fps)
     return state
 
 
 def _ascii(s: str) -> str:
     """OpenCV's fonts draw ASCII only."""
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+
+
+def _sequence(labels: list[str], limit: int = 60) -> str:
+    """The latest actions that fit in `limit` characters, whole entries only."""
+    text = ""
+    for label in reversed(labels):
+        longer = f"{label}  >  {text}" if text else label
+        if len(longer) > limit:
+            break
+        text = longer
+    return text
 
 
 def _score_text(state: dict, score: dict, auto: bool) -> str:
@@ -397,7 +429,7 @@ def draw_overlay(img: np.ndarray, state: dict, f: int) -> np.ndarray:
         head = f"Rally {r['n']}   " + _score_text(state, r["after" if over else "before"], r["auto"])
         if over:
             head += f"   point {state['teams'][won] if won else '?'}"
-        seq = "  >  ".join(t["label"] for t in state["touches"] if (r["start_s"] - 0.5) * fps <= t["f"] <= f)[-60:]
+        seq = _sequence([t["label"] for t in state["touches"] if (r["start_s"] - 0.5) * fps <= t["f"] <= f])
         text = head + ("   |   " + seq if seq and not over else "")
     else:
         done = [r for r in state["rallies"] if r["end_s"] < now]
