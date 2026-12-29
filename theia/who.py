@@ -31,7 +31,10 @@ MIN_READ_H = 0.1  # box height / frame height below which digits are not read
 MAX_COVERED = 0.2  # share of the chest window another, nearer person may cover
 MIN_VOTES, MIN_SHARE = 4, 0.8  # reads of the winning number on a track, and its share of the track's reads
 MAX_ABOVE = 0.25  # ball above the box top, in box heights
+NEAR_H = 0.11  # median box height / frame height of a near-side player; far-side players are smaller
+MIN_MOVE = 0.25  # how far a track must get, in box heights: the bench sits still, players do not
 UPPER_BODY = {"serve", "set", "attack", "block"}  # the ball cannot be below mid-body at these
+BOX = ["x1", "y1", "x2", "y2"]
 # Measured on one set: 14 of 19 confirmed touches right (74%) at first; 13 of 14 (93%) with the rules above, which were
 # fitted to that same sample.
 # Below the 95% asked for, so automatic reads are only suggestions and hand-set numbers are all that count.
@@ -150,6 +153,12 @@ def near_touches(touches: pd.DataFrame, team: str = "A") -> pd.DataFrame:
     return touches[(touches.decoded_team == team) & ~touches.action.fillna("").isin(SKIP)]
 
 
+def _read(reader, crop: np.ndarray) -> list[tuple[int, float]]:
+    if 0 < crop.shape[0] < 64:  # small players: upscale so the recogniser sees digit strokes
+        crop = cv2.resize(crop, None, fx=64 / crop.shape[0], fy=64 / crop.shape[0], interpolation=cv2.INTER_CUBIC)
+    return reader.read_crop(crop)
+
+
 def read_touches(video: str, touches: pd.DataFrame, rallies: pd.DataFrame, fps: float, roster=(), team: str = "A",
                  limit: int | None = None, log=print) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """(one row per near-team touch, every person box at each touch, every read of a toucher's track)."""
@@ -197,9 +206,7 @@ def read_touches(video: str, touches: pd.DataFrame, rallies: pd.DataFrame, fps: 
                 if k not in votes:
                     votes[k] = []
                     for cf, crop in crops.get(k, []):
-                        if 0 < crop.shape[0] < 64:  # small players: upscale so the recogniser sees digit strokes
-                            crop = cv2.resize(crop, None, fx=64 / crop.shape[0], fy=64 / crop.shape[0], interpolation=cv2.INTER_CUBIC)
-                        for n, c in reader.read_crop(crop):
+                        for n, c in _read(reader, crop):
                             votes[k].append((n, c))
                             bx = seen[cf][0][seen[cf][1].index(k)]
                             all_reads.append(dict(window=w, track=k, frame=cf, x1=bx[0], y1=bx[1], x2=bx[2], y2=bx[3], number=n, conf=c))
@@ -242,3 +249,97 @@ def player_touches(reads: pd.DataFrame, number: int) -> pd.DataFrame:
     """(time_s, action) of this shirt number's highlight-worthy touches in trusted_reads()."""
     mine = reads.number.eq(number).fillna(False).astype(bool)
     return reads[mine & reads.action.isin(HYPE_ACTIONS)][["time_s", "action"]]
+
+
+class Tagger:
+    """Number tags for every near-side player of a rendered window: "this player wears this number", nothing about
+    touches. Stats never see them. Person boxes and number reads are cached per source frame, so overlapping and
+    repeated renders only pay for frames not seen before."""
+
+    def __init__(self, cache: Path, roster=()):
+        self.cache, self.roster, self.models = cache, roster, None
+
+    def _people(self, frame: np.ndarray) -> list[list[float]]:
+        """[x1, y1, x2, y2, number, conf] of everybody in the frame; number NaN where none was read."""
+        if self.models is None:
+            from ultralytics import YOLO
+
+            self.models = YOLO(str(models_root() / "yolo11s.pt")), JerseyReader()
+        det, reader = self.models
+        boxes = det.predict(frame, imgsz=IMGSZ, classes=[0], conf=DET_CONF, verbose=False)[0].boxes.xyxy.cpu().numpy()
+        out = []
+        for i, b in enumerate(boxes.reshape(-1, 4)):
+            read = []
+            if b[3] - b[1] >= NEAR_H * frame.shape[0] and covered(boxes, i) <= MAX_COVERED:
+                read = _read(reader, torso(frame, b))
+            out.append([*map(float, b), *(read[0] if read else (np.nan, np.nan))])
+        return out
+
+    def reads(self, src, first: int) -> tuple[pd.DataFrame, int, int]:
+        """(cached rows of the file's frames, frame height, last frame). `src` starts at source frame `first`."""
+        cols = ["frame", *BOX, "number", "conf"]
+        # shortcut: keyed by frame number alone; remove the file if a set's video is replaced.
+        have = pd.read_csv(self.cache) if self.cache.exists() else pd.DataFrame(columns=cols)
+        done, new, f = set(have.frame), [], first
+        cap = cv2.VideoCapture(str(src))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        while cap.grab():
+            if f % STRIDE == 0 and f not in done:
+                people = self._people(cap.retrieve()[1])
+                new += [[f, *p] for p in people] or [[f] + [np.nan] * 6]  # an empty frame is done too
+            f += 1
+        cap.release()
+        if new:
+            add = pd.DataFrame(new, columns=cols)
+            have = add if have.empty else pd.concat([have, add], ignore_index=True)
+            tmp = self.cache.with_suffix(".tmp")
+            have.to_csv(tmp, index=False)
+            tmp.replace(self.cache)
+        return have[have.frame.between(first, f - 1)], height, f - 1
+
+    def __call__(self, src, first: int) -> dict[int, list[tuple[list[float], int]]]:
+        """{source frame: [(box, number)]} to draw."""
+        rows, height, last = self.reads(src, first)
+        return tags_by_frame(tracks(rows), height, self.roster, first, last)
+
+
+def tracks(rows: pd.DataFrame) -> list[pd.DataFrame]:
+    """The rows of each tracked person, from the cached per-frame rows."""
+    tracker, ids, parts = Tracker(), [], []
+    for _, g in rows.sort_values("frame", kind="stable").groupby("frame", sort=True):
+        g = g.dropna(subset=["x1"])
+        parts.append(g)
+        ids += tracker.update(g[BOX].to_numpy(float))
+    return [t for _, t in pd.concat(parts).groupby(np.array(ids))] if ids else []
+
+
+def on_court(t: pd.DataFrame, height: int) -> bool:
+    """A near-side player, as far as that can be told without calibration: large enough and not sitting still.
+    Somebody large who walks along the sideline still passes."""
+    h = (t.y2 - t.y1).median()
+    # a median of three detections: one jumping box is not movement
+    path = [((t.x1 + t.x2) / 2).rolling(3, 1).median(), t.y2.rolling(3, 1).median()]
+    return bool(h >= NEAR_H * height and np.hypot(*(p.max() - p.min() for p in path)) >= MIN_MOVE * h)
+
+
+def tags_by_frame(people: list[pd.DataFrame], height: int, roster, first: int, last: int) -> dict:
+    """Vote each track; a tag lives only between two detections one step apart, so it goes when the track is lost.
+    Two people with one number in a frame: neither is tagged."""
+    out: dict[int, list] = {}
+    for t in people:
+        # every read counts against the vote, also numbers nobody wears: an arm edge read as 1 here and 7 there
+        # must not turn into a clean vote for 7
+        n = decide([(int(r.number), r.conf) for r in t.dropna(subset=["number"]).itertuples()])["number"]
+        if n is None or (roster and n not in roster) or not on_court(t, height):
+            continue
+        f, b = t.frame.to_numpy(int), t[BOX].to_numpy(float)
+        for i in range(len(f)):
+            step = i + 1 < len(f) and f[i + 1] - f[i] == STRIDE
+            for k in range(STRIDE if step else 1):
+                box = b[i] + (b[i + 1] - b[i]) * k / STRIDE if k else b[i]
+                if first <= f[i] + k <= last:
+                    out.setdefault(int(f[i] + k), []).append((box.tolist(), n))
+    for f, tags in out.items():
+        count = Counter(n for _, n in tags)
+        out[f] = [x for x in tags if count[x[1]] == 1]
+    return out

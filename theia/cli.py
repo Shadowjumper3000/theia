@@ -377,7 +377,7 @@ def render_set(game, sid: str, rallies: list[int] | None = None) -> None:
     from .render import overlay_state, render_rallies
 
     out = game.set(sid).out("ball_actions.mp4")
-    if render_rallies(game.video_for(sid), overlay_state(game, sid), out, rallies):
+    if render_rallies(game.video_for(sid), overlay_state(game, sid, tags=True), out, rallies):
         print(f"[{sid}] video -> {out}")
     else:
         print(f"[{sid}] no rallies to render: run `theia actions {game.id} {sid}` first, or check --rallies")
@@ -435,7 +435,7 @@ def _match_parts(game, mid: str, sets: list[str], team: str = "A", player: tuple
         if player:
             mine = player_touches(trusted_reads(t.parent, sid), player[0]).time_s.to_numpy()
             live = live[[bool(((mine >= x.start_s - 0.3) & (mine <= x.end_s + 0.3)).any()) for x in live.itertuples()]]
-        parts.append({"set": sid, "overlay": overlay_state(game, sid) if overlay else None,
+        parts.append({"set": sid, "overlay": overlay_state(game, sid, tags=True) if overlay else None,
                       "reject_times": [x["time_s"] for x in fixes.rejected(mid) if x["set"] == sid],
                       "video": game.video_for(sid), "meta": json.loads((sp.work / "meta.json").read_text()),
                       "rallies": live, "rally_total": total, "touches": pd.read_csv(t), "player_times": mine if player else None,

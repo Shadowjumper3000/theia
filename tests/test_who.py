@@ -1,8 +1,10 @@
 import numpy as np
+import cv2
+import numpy as np
 import pandas as pd
 
 from theia import fixes, who
-from theia.who import Tracker, decide, player_touches, trusted_reads, windows
+from theia.who import Tracker, decide, player_touches, tags_by_frame, tracks, trusted_reads, windows
 
 
 def test_vote_needs_agreement_and_respects_the_roster_not_how_a_number_looks():
@@ -45,3 +47,45 @@ def test_only_manual_and_confirmed_numbers_count(tmp_path, monkeypatch):
     assert list(player_touches(d, 14).time_s) == [2.0, 6.7] and player_touches(d, 9).empty
     fixes.save_number("s", 60, None)  # back to automatic
     assert list(trusted_reads(tmp_path, "s").state)[1] == "unknown"
+
+
+def _people(rows):
+    return pd.DataFrame(rows, columns=["frame", "x1", "y1", "x2", "y2", "number", "conf"])
+
+
+def _track(x, frames, number, height=200, speed=7):
+    at = lambda f: x + speed * min(f, 12)  # the last box stays in tracker range across the missed step
+    return [[f, at(f), 100, at(f) + 50, 100 + height, number, 0.9] for f in frames]
+
+
+def test_tags_follow_a_voted_track_and_go_when_it_is_lost():
+    rows = _people(_track(0, [0, 3, 6, 9, 15], 7) + _track(400, [0, 3, 6, 9], 8, height=60))
+    got = tags_by_frame(tracks(rows), 1000, (), 0, 15)
+    assert sorted(got) == list(range(10)) + [15]  # nothing across the missed detection at 12; far player never
+    assert got[4] == [([28.0, 100.0, 78.0, 300.0], 7)]  # between the detections at 3 and 6
+    assert tags_by_frame(tracks(rows), 1000, {9: "x"}, 0, 15) == {}  # not on the roster
+
+
+def test_tags_need_enough_reads_and_one_wearer_per_number():
+    assert tags_by_frame(tracks(_people(_track(0, [0, 3, 6], 7))), 1000, (), 0, 6) == {}
+    twins = _people(_track(0, [0, 3, 6, 9], 7) + _track(400, [0, 3, 6, 9], 7))
+    assert all(v == [] for v in tags_by_frame(tracks(twins), 1000, (), 0, 9).values())
+
+
+def test_tags_skip_the_bench_and_a_vote_with_stray_reads():
+    assert tags_by_frame(tracks(_people(_track(0, [0, 3, 6, 9], 7, speed=0))), 1000, (), 0, 9) == {}
+    mixed = _track(0, [0, 3, 6, 9], 7) + _track(0, [12, 15], 1)
+    assert tags_by_frame(tracks(_people(mixed)), 1000, {7: "x"}, 0, 15) == {}
+
+
+def test_tag_reads_are_cached(tmp_path, monkeypatch):
+    video = tmp_path / "v.avi"
+    out = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 30, (64, 64))
+    for _ in range(7):
+        out.write(np.zeros((64, 64, 3), np.uint8))
+    out.release()
+    seen = []
+    monkeypatch.setattr(who.Tagger, "_people", lambda self, frame: seen.append(1) or [])
+    tagger = who.Tagger(tmp_path / "reads.csv")
+    assert tagger(video, 30) == {} and len(seen) == 3  # source frames 30, 33, 36
+    assert tagger(video, 30) == {} and len(seen) == 3

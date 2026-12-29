@@ -86,6 +86,10 @@ theia overlay 2026-09-27_match set3            # the rallies with ball, touches,
 theia clips 2026-09-27_match                   # clips and `theia reel` carry the same overlay; --no-overlay for plain cuts
 ```
 
+- Rendered videos tag near-side players with the shirt number voted over their track ("wears this number", not
+  "touched the ball"); stats never use the tags. The first render reads the video (slow), later ones use
+  `work/<game>/<set>/tag_reads_*.csv`.
+
 - Every candidate is seen two ways: image crops around the ball (frozen MobileNet features)
   and the ball's trajectory over ±1 s. Each view gets ~62% of touch types; the two combined
   get ~66%.
