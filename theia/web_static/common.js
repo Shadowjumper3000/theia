@@ -18,7 +18,7 @@ function shareDlg(target,what){let d=$('#shdlg');if(!d){d=document.createElement
   if(navigator.share)$('#sh_out').insertAdjacentHTML('beforeend','<div class="row"><button onclick="navigator.share({url:$(\'#sh_u\').value})">Send to...</button></div>')}catch(e){fail(e)}}}
 // headline numbers: stats([['Touches',12],...])
 const stats=a=>`<dl class="stats">${a.map(([l,v])=>`<div><dt>${l}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
-const totals=t=>stats([['Touches',t.touches],['Serves',t.serves],['Aces',t.aces],['Attacks',t.attacks],['Kills',t.kills],['Receptions',t.receptions],['Errors',t.errors]]);
+const totals=t=>stats([['Touches',t.touches],['Serves',t.serves],['Aces',t.aces],['Attacks',t.attacks],['Kills',t.kills],['Receptions',t.receptions],['Errors',t.errors],['Unclear serves',t.unclear]]);
 // 1: placeholders shaped like the rows that are coming
 const skel=(n=4,what='Loading')=>`<div class="skel" role="status" aria-label="${what}">${'<i></i>'.repeat(n)}</div>`;
 // 5: act at once, offer undo (only for reversible actions)

@@ -231,7 +231,7 @@ async function playerPage(id){const r=await api('/players/'+id),t=r.total;$('#pp
  <div class="row"><button class="go" onclick="playerReel(${id})">${r.reel?'New highlight reel':'Make highlight reel'}</button><button onclick="shareDlg({kind:'player',player_id:${id}},'${esc(r.player.name)}')">Share results and clips</button></div>
  <p class="mut" style="margin:0">The reel uses only rallies ${esc(r.team)} won (checked against the scoresheet) that this player touched.</p>
  ${r.reel?`<video controls preload="none" src="/api/players/${id}/reel?${Date.now()}"></video>`:''}
- <table class="num"><tr><th>Match</th><th>#</th><th>Touches</th><th>Kills</th><th>Aces</th></tr>${r.matches.map(x=>`<tr><td>${esc(x.title)}</td><td>${x.number}</td><td>${x.stats?x.stats.touches:'-'}</td><td>${x.stats?x.stats.kills:'-'}</td><td>${x.stats?x.stats.aces:'-'}</td></tr>`).join('')}</table>
+ <table class="num"><tr><th>Match</th><th>#</th><th>Touches</th><th>Kills</th><th>Aces</th><th>Unclear</th></tr>${r.matches.map(x=>`<tr><td>${esc(x.title)}</td><td>${x.number}</td><td>${x.stats?x.stats.touches:'-'}</td><td>${x.stats?x.stats.kills:'-'}</td><td>${x.stats?x.stats.aces:'-'}</td><td>${x.stats?x.stats.unclear:'-'}</td></tr>`).join('')}</table>
  ${r.clips.map(c=>`<div class="mut">Rally ${c.rally}, ${esc(c.actions.join(', '))}</div><video controls preload="none" src="/api/matches/${encodeURIComponent(c.match)}/clips/${encodeURIComponent(c.file)}"></video>`).join('')}</div></div>`;$('#pp').scrollIntoView({block:'nearest'})}
 async function playerReel(id){try{await api(`/players/${id}/reel`,{method:'POST'});drawer(true)}catch(e){fail(e)}}
 async function loadShares(){const [ss,us,ps]=await Promise.all([api('/shares'),api('/users'),api('/players')]);const now=Date.now()/1000;
@@ -255,8 +255,8 @@ function anaRender(a){
  $('#anabody').innerHTML=`<div class="panel"><h2>Match</h2><div class="in">${a.rallies} rallies, ${a.decided} decided, ${a.avg_touches} touches on average${a.longest?`, longest ${a.longest.touches} touches (rally ${a.longest.n})`:''}.</div></div>
   <div class="panel"><h2>Serving</h2><div class="in"><table class="num"><tr><th></th><th>${t.A}</th><th>${t.B}</th></tr>
    ${row('Serves',A.rallies_serving,B.rallies_serving)}${row('Points on own serve',A.points_serving+' ('+pct(A.points_serving,A.rallies_serving)+')',B.points_serving+' ('+pct(B.points_serving,B.rallies_serving)+')')}
-   ${row('Serve errors (serve was the only touch)',A.serve_errors+' ('+pct(A.serve_errors,A.rallies_serving)+')',B.serve_errors+' ('+pct(B.serve_errors,B.rallies_serving)+')')}
-   ${row('Aces and unreturned serves (2 touches or fewer)',A.quick_serve_points,B.quick_serve_points)}</table></div></div>
+   ${row('Aces (failed reception seen)',A.aces,B.aces)}
+   ${row('Unclear (only the serve was seen: ace, serve error or missed touches)',A.unclear_serves,B.unclear_serves)}</table></div></div>
   <div class="panel"><h2>Points and errors</h2><div class="in"><table class="num"><tr><th></th><th>${t.A}</th><th>${t.B}</th></tr>
    ${row('Points',A.points,B.points)}${row('Side-out (point when receiving)',pct(A.points_receiving,A.rallies_receiving),pct(B.points_receiving,B.rallies_receiving))}
    ${row('Kills',A.kills,B.kills)}${row('Block points',A.block_points,B.block_points)}${row('Longest streak',A.longest_streak,B.longest_streak)}
@@ -269,8 +269,8 @@ function playersPanel(t,p){if(!p||!p.numbers)return '<div class="panel"><h2>By s
  const e=(d,k)=>d.errors[k]||0,oth=d=>Object.entries(d.errors).filter(([k])=>!['serve','attack','reception'].includes(k)).reduce((x,[,v])=>x+v,0);
  return `<div class="panel"><h2>${t.A} by shirt number</h2><div class="in"><p class="mut" style="margin-top:0">${p.coverage[0]} of ${p.coverage[1]} touches named (set by hand); the rest are unassigned.
   Errors count only when the player made the last touch of a rally ${t.A} lost.</p>
-  <table class="num"><tr><th>#</th><th>Touches</th><th>Serves</th><th>Aces</th><th>Serve err</th><th>Attacks</th><th>Kills</th><th>Attack err</th><th>Receptions</th><th>Reception err</th><th>Other err</th></tr>
-  ${[...Object.entries(p.numbers),['unassigned',p.unassigned]].map(([n,d])=>`<tr><td>${n}${p.names&&p.names[n]?' '+esc(p.names[n]):''}</td><td>${d.touches}</td><td>${d.actions.serve||0}</td><td>${d.aces}</td><td>${e(d,'serve')}</td><td>${d.actions.attack||0}</td><td>${d.kills}</td><td>${e(d,'attack')}</td><td>${d.actions.reception||0}</td><td>${e(d,'reception')}</td><td>${oth(d)}</td></tr>`).join('')}</table></div></div>`}
+  <table class="num"><tr><th>#</th><th>Touches</th><th>Serves</th><th>Aces</th><th>Unclear</th><th>Serve err</th><th>Attacks</th><th>Kills</th><th>Attack err</th><th>Receptions</th><th>Reception err</th><th>Other err</th></tr>
+  ${[...Object.entries(p.numbers),['unassigned',p.unassigned]].map(([n,d])=>`<tr><td>${n}${p.names&&p.names[n]?' '+esc(p.names[n]):''}</td><td>${d.touches}</td><td>${d.actions.serve||0}</td><td>${d.aces}</td><td>${d.unclear}</td><td>${e(d,'serve')}</td><td>${d.actions.attack||0}</td><td>${d.kills}</td><td>${e(d,'attack')}</td><td>${d.actions.reception||0}</td><td>${e(d,'reception')}</td><td>${oth(d)}</td></tr>`).join('')}</table></div></div>`}
 
 const KEYMAP={s:['serve','A'],r:['reception','A'],t:['set','A'],a:['attack','A'],b:['block','A'],d:['dig','A'],f:['free-ball','A'],
  1:['serve','B'],2:['reception','B'],3:['set','B'],4:['attack','B'],5:['block','B'],6:['dig','B'],7:['free-ball','B'],n:['no-touch',null],o:['ignore',null]};
