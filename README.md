@@ -89,6 +89,9 @@ theia clips 2026-09-27_match                   # clips and `theia reel` carry th
 - Rendered videos tag near-side players with the shirt number voted over their track ("wears this number", not
   "touched the ball"); stats never use the tags. The first render reads the video (slow), later ones use
   `work/<game>/<set>/tag_reads_*.csv`.
+- Calibrate the court (in the browser or with `theia calibrate`) so shirt numbers are only read from people on or
+  just around it, not from spectators or the bench. Without a calibration everybody large enough is read.
+  `theia who` keeps a finished `*_ball_players.csv`; move it away to read again after calibrating.
 
 - The ball pass uses a second network when you put it in `models/vballnet/`:
   `VballNetGridV3_seq9_grayscale_20260908_225156.onnx` from [vball-net](https://github.com/asigatchov/vball-net)

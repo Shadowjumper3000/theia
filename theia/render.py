@@ -281,7 +281,7 @@ def overlay_state(game, sid: str, tags: bool = False) -> dict:
     from .actions import ACTIONS, human_anchors, our_team_is_a, read_touches_csv
     from .players import roster_of
     from .sheet import align_timed, confident, get as get_sheet
-    from .who import IMGSZ, Tagger, nearest_person, trusted_reads
+    from .who import IMGSZ, Tagger, court_of, nearest_person, trusted_reads
 
     cfg, sp = game.set_config(sid), game.set(sid)
     meta = json.loads((sp.work / "meta.json").read_text())
@@ -291,7 +291,7 @@ def overlay_state(game, sid: str, tags: bool = False) -> dict:
              "teams": match_teams(game.load().get("matches", {}).get(mid, {}).get("title", "")),
              "ball": [], "touches": [], "rallies": []}
     if tags:
-        state["_tags"] = Tagger(sp.work / f"tag_reads_{IMGSZ}.csv", roster_of(mid))
+        state["_tags"] = Tagger(sp.work / f"tag_reads_{IMGSZ}.csv", roster_of(mid), court_of(game, sid))
     rp, tp, bp = sp.out("ball_rallies.csv"), sp.out("ball_touches.csv"), sp.work / "balls_vballnet.csv"
     if not rp.exists():
         return state

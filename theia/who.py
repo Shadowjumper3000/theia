@@ -2,7 +2,8 @@
 
 People are followed through each rally; the number is read on every large, unoccluded view of the toucher and
 voted per track, so a back that is readable between touches names the touch. Only the camera-side team is
-attributed. A touch's number is "manual", "confirmed" or "unknown"; every consumer reads them through
+attributed. With a court calibration only people standing on or just around the court are read (see in_play);
+without one everybody is, as far as size and covering allow. A touch's number is "manual", "confirmed" or "unknown"; every consumer reads them through
 trusted_reads(), and only manual and confirmed numbers count for a player.
 """
 from __future__ import annotations
@@ -17,6 +18,7 @@ import pandas as pd
 
 from . import fixes
 from .actions import read_touches_csv
+from .court import LENGTH, WIDTH, Court
 from .jersey import JerseyReader, torso
 from .paths import models_root
 
@@ -35,6 +37,7 @@ NEAR_H = 0.11  # median box height / frame height of a near-side player; far-sid
 MIN_MOVE = 0.25  # how far a track must get, in box heights: the bench sits still, players do not
 UPPER_BODY = {"serve", "set", "attack", "block"}  # the ball cannot be below mid-body at these
 BOX = ["x1", "y1", "x2", "y2"]
+COURT_SIDE, COURT_END = 2.0, 5.0  # metres beyond the sidelines and end lines where feet still count; servers go far back
 # Measured on one set: 14 of 19 confirmed touches right (74%) at first; 13 of 14 (93%) with the rules above, which were
 # fitted to that same sample.
 # Below the 95% asked for, so automatic reads are only suggestions and hand-set numbers are all that count.
@@ -124,6 +127,22 @@ def covered(boxes: np.ndarray, i: int) -> float:
     return worst
 
 
+def in_play(boxes: np.ndarray, court: Court | None) -> np.ndarray:
+    """Which people stand on the court or just around it, by the middle of the box bottom (the feet), both halves.
+    Without a calibration that cannot be told, so everybody passes."""
+    boxes = np.asarray(boxes, float).reshape(-1, 4)
+    if court is None or not len(boxes):
+        return np.ones(len(boxes), bool)
+    x, y = court.to_court(np.stack([(boxes[:, 0] + boxes[:, 2]) / 2, boxes[:, 3]], axis=1)).T
+    return (x >= -COURT_END) & (x <= LENGTH + COURT_END) & (y >= -COURT_SIDE) & (y <= WIDTH + COURT_SIDE)
+
+
+def court_of(game, sid: str) -> Court | None:
+    """The calibration of this set's camera position, if somebody made one."""
+    name = game.set_config(sid).get("court")
+    return Court.load(game.calib(name)) if name and game.calib(name).exists() else None
+
+
 def decide(reads: list[tuple[int, float]], roster=()) -> dict:
     """The number of one track from its (number, confidence) reads. The roster, where there is one, says which
     numbers exist; how unusual a number looks is never a reason to reject it."""
@@ -160,7 +179,7 @@ def _read(reader, crop: np.ndarray) -> list[tuple[int, float]]:
 
 
 def read_touches(video: str, touches: pd.DataFrame, rallies: pd.DataFrame, fps: float, roster=(), team: str = "A",
-                 limit: int | None = None, log=print) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+                 limit: int | None = None, log=print, court: Court | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """(one row per near-team touch, every person box at each touch, every read of a toucher's track)."""
     from ultralytics import YOLO
 
@@ -190,8 +209,9 @@ def read_touches(video: str, touches: pd.DataFrame, rallies: pd.DataFrame, fps: 
             boxes = res.xyxy.cpu().numpy().reshape(-1, 4)
             ids = tracker.update(boxes)
             seen[f] = (boxes, ids, res.conf.cpu().numpy())
+            there = in_play(boxes, court)  # spectators are still tracked and still cover players, but not read
             for i, k in enumerate(ids):
-                if boxes[i, 3] - boxes[i, 1] >= MIN_READ_H * frame.shape[0] and covered(boxes, i) <= MAX_COVERED:
+                if there[i] and boxes[i, 3] - boxes[i, 1] >= MIN_READ_H * frame.shape[0] and covered(boxes, i) <= MAX_COVERED:
                     crops.setdefault(k, []).append((f, torso(frame, boxes[i]).copy()))
         votes: dict[int, list] = {}
         for r in here.itertuples():
@@ -256,8 +276,8 @@ class Tagger:
     touches. Stats never see them. Person boxes and number reads are cached per source frame, so overlapping and
     repeated renders only pay for frames not seen before."""
 
-    def __init__(self, cache: Path, roster=()):
-        self.cache, self.roster, self.models = cache, roster, None
+    def __init__(self, cache: Path, roster=(), court: Court | None = None):
+        self.cache, self.roster, self.court, self.models = cache, roster, court, None
 
     def _people(self, frame: np.ndarray) -> list[list[float]]:
         """[x1, y1, x2, y2, number, conf] of everybody in the frame; number NaN where none was read."""
@@ -300,7 +320,7 @@ class Tagger:
     def __call__(self, src, first: int) -> dict[int, list[tuple[list[float], int]]]:
         """{source frame: [(box, number)]} to draw."""
         rows, height, last = self.reads(src, first)
-        return tags_by_frame(tracks(rows), height, self.roster, first, last)
+        return tags_by_frame(tracks(rows), height, self.roster, first, last, self.court)
 
 
 def tracks(rows: pd.DataFrame) -> list[pd.DataFrame]:
@@ -313,16 +333,17 @@ def tracks(rows: pd.DataFrame) -> list[pd.DataFrame]:
     return [t for _, t in pd.concat(parts).groupby(np.array(ids))] if ids else []
 
 
-def on_court(t: pd.DataFrame, height: int) -> bool:
-    """A near-side player, as far as that can be told without calibration: large enough and not sitting still.
-    Somebody large who walks along the sideline still passes."""
+def on_court(t: pd.DataFrame, height: int, court: Court | None = None) -> bool:
+    """A near-side player: large enough, not sitting still and, with a calibration, mostly on the court. Without
+    one somebody large who walks along the sideline still passes."""
     h = (t.y2 - t.y1).median()
     # a median of three detections: one jumping box is not movement
     path = [((t.x1 + t.x2) / 2).rolling(3, 1).median(), t.y2.rolling(3, 1).median()]
-    return bool(h >= NEAR_H * height and np.hypot(*(p.max() - p.min() for p in path)) >= MIN_MOVE * h)
+    return bool(in_play(t[BOX].to_numpy(float), court).mean() > 0.5 and h >= NEAR_H * height and np.hypot(*(p.max() - p.min() for p in path)) >= MIN_MOVE * h)
 
 
-def tags_by_frame(people: list[pd.DataFrame], height: int, roster, first: int, last: int) -> dict:
+def tags_by_frame(people: list[pd.DataFrame], height: int, roster, first: int, last: int,
+                  court: Court | None = None) -> dict:
     """Vote each track; a tag lives only between two detections one step apart, so it goes when the track is lost.
     Two people with one number in a frame: neither is tagged."""
     out: dict[int, list] = {}
@@ -330,7 +351,7 @@ def tags_by_frame(people: list[pd.DataFrame], height: int, roster, first: int, l
         # every read counts against the vote, also numbers nobody wears: an arm edge read as 1 here and 7 there
         # must not turn into a clean vote for 7
         n = decide([(int(r.number), r.conf) for r in t.dropna(subset=["number"]).itertuples()])["number"]
-        if n is None or (roster and n not in roster) or not on_court(t, height):
+        if n is None or (roster and n not in roster) or not on_court(t, height, court):
             continue
         f, b = t.frame.to_numpy(int), t[BOX].to_numpy(float)
         for i in range(len(f)):

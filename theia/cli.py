@@ -470,7 +470,7 @@ def cmd_who(args):
 
     from . import fixes
     from .players import roster_of
-    from .who import read_touches
+    from .who import court_of, read_touches
 
     game = Game.open(args.game)
     for sid in args.sets or game.sets():
@@ -482,8 +482,11 @@ def cmd_who(args):
             continue
         meta = game.set(sid).work
         fps = json.loads((meta / "meta.json").read_text())["fps"]
+        court = court_of(game, sid)
+        if court is None:
+            print(f"[{sid}] no court calibration: spectators are read too")
         d, boxes, reads = read_touches(str(game.video_for(sid)), pd.read_csv(src), fixes.apply(sid, pd.read_csv(rp)), fps,
-                                       roster_of(game.set_config(sid).get("match") or sid))
+                                       roster_of(game.set_config(sid).get("match") or sid), court=court)
         boxes.to_csv(game.output / f"{sid}_ball_boxes.csv", index=False)
         reads.to_csv(meta / "number_reads.csv", index=False)
         d.to_csv(out, index=False)
