@@ -10,7 +10,7 @@ from pathlib import Path
 class Settings:
     # --- detection (stage 1) ---
     weights: str = "yolo11s.pt"  # yolo11m.pt is ~2.5x slower, slightly better on the ball
-    imgsz: int = 1280  # large input helps with the small ball
+    imgsz: int = 1920  # native 1080p width: far players under 90 px need it (found 57% at 1280, 87% at 1920)
     person_conf: float = 0.3
     ball_conf: float = 0.05  # keep weak ball candidates; the tracker gates them
     ocr_every_s: float = 1.0  # re-read each player's number at most this often
@@ -78,10 +78,13 @@ class Settings:
 
     # --- pose ---
     pose_weights: str = "yolo11n-pose.pt"
+    pose_imgsz: int = 1280
     pose_window_s: float = 0.3  # run pose this long around each candidate contact
 
     # --- ball ---
     ball_fps: float = 10.0  # frames per second the ball network looks at; positions between are interpolated
+    # second ball network, every frame, preferred where it sees the ball (file under models/; skipped if absent)
+    ball_grid_model: str | None = "vballnet/VballNetGridV3_seq9_grayscale_20260908_225156.onnx"
     ball_acquire_conf: float = 0.25
     ball_gate: float = 0.08  # max jump from prediction, fraction of frame height per frame
     ball_max_gap_s: float = 0.3  # interpolate across gaps up to this long

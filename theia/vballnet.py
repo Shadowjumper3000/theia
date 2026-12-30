@@ -52,19 +52,66 @@ def fill_stride(balls: pd.DataFrame, stride: int) -> pd.DataFrame:
     return pd.concat(rows, ignore_index=True).sort_values("frame", ignore_index=True)
 
 
-def detect_ball(video: str | Path, out_csv: Path, start: int, end: int, frames: set[int] | None = None,
-                model: str = DEFAULT_MODEL, threshold: float = 0.5, threads: int | None = None,
-                sample_fps: float | None = None) -> Path:
-    """Ball candidates for [start, end). `frames` limits work to frames of interest (e.g. play);
-    the two frames before each are decoded too because the network needs 3 in a row. `sample_fps` runs the
-    network only that often (still on 3 neighbouring frames) and interpolates between."""
+def decode_grid(grid: np.ndarray) -> list[tuple[float, float, float]]:
+    """(x, y, confidence), x and y in 0..1, of the best cell for each of the 9 frames of a VballNetGrid output
+    (9 x [confidence, x offset, y offset, unused] x rows x columns)."""
+    out = []
+    for conf, ox, oy, _ in grid.reshape(9, 4, *grid.shape[-2:]):
+        h, w = conf.shape
+        k = int(conf.argmax())
+        out.append(((k % w + float(ox.flat[k])) / w, (k // w + float(oy.flat[k])) / h, float(conf.flat[k])))
+    return out
+
+
+def _detect_grid(video, path: Path, start: int, end: int, threshold: float, threads: int | None) -> pd.DataFrame:
+    """Every frame of [start, end) through the 9-frames-in, 9-positions-out grid network (grayscale)."""
+    sess = _session(path, threads)
+    name, (h, w) = sess.get_inputs()[0].name, sess.get_inputs()[0].shape[-2:]
+    cap = cv2.VideoCapture(str(video))
+    W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    cap.set(cv2.CAP_PROP_POS_FRAMES, start)
+    rows, batch, first = [], [], start
+    for f in range(start, end + 1):
+        ok, frame = cap.read() if f < end else (False, None)
+        if ok:
+            batch.append(cv2.cvtColor(cv2.resize(frame, (w, h)), cv2.COLOR_BGR2GRAY))
+        if len(batch) == 9 or (batch and not ok):
+            x = np.stack(batch + batch[-1:] * (9 - len(batch))).astype(np.float32)[None] / 255
+            peaks = decode_grid(sess.run(None, {name: x})[0][0])[:len(batch)]
+            rows += [(first + i, px * W, py * H, 0.0, 0.0, c) for i, (px, py, c) in enumerate(peaks) if c >= threshold]
+            first += len(batch)
+            batch = []
+        if not ok:
+            break
+    cap.release()
+    return pd.DataFrame(rows, columns=["frame", "x", "y", "w", "h", "conf"])
+
+
+def _session(path: Path, threads: int | None):
     import onnxruntime as ort
 
-    path = Path(model) if Path(model).is_absolute() else models_root() / model
     opts = ort.SessionOptions()
     if threads:
         opts.intra_op_num_threads = threads  # leave cores free so the laptop stays usable
-    sess = ort.InferenceSession(str(path), opts)
+    return ort.InferenceSession(str(path), opts)
+
+
+def prefer(first: pd.DataFrame, fallback: pd.DataFrame) -> pd.DataFrame:
+    """One row per frame: `first` where it saw the ball, else `fallback`."""
+    rows = [first, fallback[~fallback.frame.isin(first.frame)]]
+    return pd.concat([r for r in rows if len(r)] or [first], ignore_index=True).sort_values("frame", ignore_index=True)
+
+
+def detect_ball(video: str | Path, out_csv: Path, start: int, end: int, frames: set[int] | None = None,
+                model: str = DEFAULT_MODEL, threshold: float = 0.5, threads: int | None = None,
+                sample_fps: float | None = None, grid_model: str | None = None) -> Path:
+    """Ball candidates for [start, end). `frames` limits work to frames of interest (e.g. play);
+    the two frames before each are decoded too because the network needs 3 in a row. `sample_fps` runs the
+    network only that often (still on 3 neighbouring frames) and interpolates between. With `grid_model` (and its
+    file present) that network also looks at every frame and wins where it sees the ball; `model` fills the rest."""
+    frames_wanted = frames
+    path = Path(model) if Path(model).is_absolute() else models_root() / model
+    sess = _session(path, threads)
     name = sess.get_inputs()[0].name
     cap = cv2.VideoCapture(str(video))
     W, H = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -101,6 +148,12 @@ def detect_ball(video: str | Path, out_csv: Path, start: int, end: int, frames: 
             print(f"  vballnet frame {f}/{end}  {(f - start) / (time.time() - t0):.1f} fps", flush=True)
     cap.release()
     balls = fill_stride(pd.DataFrame(rows, columns=["frame", "x", "y", "w", "h", "conf"]), stride)
+    if grid_model and frames_wanted is None:
+        second = Path(grid_model) if Path(grid_model).is_absolute() else models_root() / grid_model
+        if second.exists():
+            balls = prefer(_detect_grid(video, second, start, end, threshold, threads), balls)
+        else:
+            print(f"vballnet: {second} not found, using {path.name} alone (misses more balls, mostly from a raised, off-centre camera)")
     balls.to_csv(out_csv, index=False)
-    print(f"vballnet: ball in {len(rows)} frames")
+    print(f"vballnet: ball in {len(balls)} frames")
     return out_csv
