@@ -570,6 +570,22 @@ def score_rally(r: Rally, s: Settings) -> None:
     credit_rally(r)
 
 
+def serve_point(winner: str | None, serving: str, after: list[tuple[str, str]], landed: bool = False) -> str | None:
+    """What a rally decided on the serve was: "ace", "service_error", "unclear", or None if it was not one. `after`:
+    (team, action) of every touch but the serve. An ace needs the failed reception, a service error the ball seen
+    landing: a lone serve alone is often a long rally whose later touches were missed. Every ace and serve error
+    counted anywhere comes from here."""
+    if winner not in ("A", "B"):
+        return None
+    if winner == serving:
+        if any(team == serving for team, _ in after) or sum(action != "block" for _, action in after) > 1:
+            return None
+        return "ace" if landed or any(action != "block" for _, action in after) else "unclear"
+    if after:
+        return None
+    return "service_error" if landed else "unclear"
+
+
 def credit_rally(r: Rally) -> None:
     """Hand out aces / kills / blocks / errors once the rally's winner is known."""
     credit = r.credits.append
@@ -578,15 +594,16 @@ def credit_rally(r: Rally) -> None:
     server = r.touches[0]
     after = r.touches[1:]
 
-    if r.winner == S and all(t.team != S for t in after) and len([t for t in after if t.action != "block"]) <= 1:
+    kind = serve_point(r.winner, S, [(t.team, t.action) for t in after], r.landing_xy is not None)
+    if kind == "ace":
         credit((server.player_id, "ace"))
         if after:
             credit((after[-1].player_id, "reception_error"))
         r.note = "ace"
         return
-    if r.winner != S and not after:
-        credit((server.player_id, "service_error"))
-        r.note = "service error"
+    if kind:
+        credit((server.player_id, kind))
+        r.note = kind.replace("_", " ")
         return
 
     attacks = [t for t in r.touches if t.action == "attack"]

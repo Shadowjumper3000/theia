@@ -42,7 +42,7 @@ def stats_of(pid: int) -> dict:
     """Per match and in total: the analysis row of the player's shirt number (near team only, see who.py)."""
     from . import web
 
-    per, tot = [], {"touches": 0, "aces": 0, "kills": 0, "serves": 0, "attacks": 0, "receptions": 0, "errors": 0}
+    per, tot = [], {"touches": 0, "aces": 0, "kills": 0, "serves": 0, "attacks": 0, "receptions": 0, "errors": 0, "unclear": 0}
     titles = web.game().load().get("matches", {})
     for e in entries(pid):
         d = web.match_players(e["match"]).get("numbers", {}).get(e["number"]) if e["team"] == "A" else None
@@ -53,6 +53,7 @@ def stats_of(pid: int) -> dict:
             tot["touches"] += d["touches"]
             tot["aces"] += d["aces"]
             tot["kills"] += d["kills"]
+            tot["unclear"] += d["unclear"]
             tot["serves"] += d["actions"].get("serve", 0)
             tot["attacks"] += d["actions"].get("attack", 0)
             tot["receptions"] += d["actions"].get("reception", 0)

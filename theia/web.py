@@ -536,6 +536,7 @@ def api_player_reel(pid: int):
 
 
 from .actions import human_anchors, legal_score, our_team_is_a, rally_reasons, read_touches_csv, set_end_index, set_target  # noqa: E402
+from .events import serve_point  # noqa: E402
 
 
 def match_sets(mid: str) -> list[str]:
@@ -748,8 +749,8 @@ def api_rally_clip(mid: str, n: int):
 def match_players(mid: str) -> dict:
     """Near-team touches per shirt number (manual or confirmed, see who.trusted_reads); all others are
     "unassigned", so the rows add up to the team's totals.
-    A rally's last touch decides: by the near team in a rally it won = kill (attack) or ace (serve, <= 2 touches);
-    in a rally it lost = an error of that touch's type."""
+    A rally's last touch decides: by the near team in a rally it won = kill (attack), in a rally it lost = an error of
+    that touch's type. Aces and unclear serves (near team serving) as events.serve_point says."""
     from .who import trusted_reads
 
     out = home() / "output" / GAME_ID
@@ -759,7 +760,7 @@ def match_players(mid: str) -> dict:
         return {}
     names = roster_of(mid)
     res, total, named = {}, 0, 0
-    fresh = lambda: {"touches": 0, "actions": {}, "kills": 0, "aces": 0, "errors": {}}
+    fresh = lambda: {"touches": 0, "actions": {}, "kills": 0, "aces": 0, "unclear": 0, "errors": {}}
     rest = fresh()
     for sid in sids:
         p = trusted_reads(out, sid)
@@ -778,14 +779,16 @@ def match_players(mid: str) -> dict:
             if t.empty or r.winner not in ("A", "B"):
                 continue
             last, first = t.iloc[-1], t.iloc[0]
+            kind = serve_point(r.winner, r.serving_team,
+                               [(x.decoded_team, x.decoded) for x in t.itertuples() if x.decoded != "serve"])
             if last.decoded_team == "A":
                 if r.winner == "A" and last.decoded == "attack":
                     row(last.frame)["kills"] += 1
-                if r.winner == "B":
+                if r.winner == "B" and kind != "unclear":
                     e = row(last.frame)["errors"]
                     e[last.decoded] = e.get(last.decoded, 0) + 1
-            if r.winner == "A" and r.serving_team == "A" and r.touches <= 2:
-                row(first.frame)["aces"] += 1
+            if r.serving_team == "A" and kind in ("ace", "unclear"):
+                row(first.frame)["aces" if kind == "ace" else "unclear"] += 1
     return {"coverage": [named, total], "names": {n: names[n] for n in res if names.get(n)}, "unassigned": rest,
             "numbers": dict(sorted(res.items(), key=lambda kv: -kv[1]["touches"]))}
 
@@ -797,7 +800,7 @@ def api_analytics(mid: str):
     rows = [r for r in match_rallies(mid) if not r["ignore"]]
     teams = team_names(match_sets(mid)[0]) if match_sets(mid) else {"A": "A", "B": "B"}
     st = {k: {"points": 0, "points_serving": 0, "rallies_serving": 0, "points_receiving": 0, "rallies_receiving": 0,
-              "kills": 0, "block_points": 0, "quick_serve_points": 0, "serve_errors": 0, "errors": {},
+              "kills": 0, "block_points": 0, "aces": 0, "unclear_serves": 0, "errors": {},
               "actions": {}, "longest_streak": 0} for k in "AB"}
     streak = {"A": 0, "B": 0}
     for r in rows:
@@ -820,11 +823,13 @@ def api_analytics(mid: str):
                 st[w]["kills"] += 1
             if last and last["team"] == w and last["action"] == "block":
                 st[w]["block_points"] += 1
-            if w == srv and r["touches"] <= 2:
-                st[w]["quick_serve_points"] += 1
-            if w == rec and r["touches"] <= 1:  # the serve was the only touch and the other team got the point
-                st[srv]["serve_errors"] += 1
-            if last and last["team"] in st and last["team"] != w:  # the losing team made the last touch
+            # a rally added from the scoresheet has no detected serve to judge
+            kind = r["touches"] and serve_point(w, srv, [(t["team"], t["action"]) for t in live if t["action"] != "serve"])
+            if kind == "ace":
+                st[srv]["aces"] += 1
+            if kind == "unclear":
+                st[srv]["unclear_serves"] += 1
+            if last and last["team"] in st and last["team"] != w and kind != "unclear":  # the losing team made the last touch
                 e = st[last["team"]]["errors"]
                 e[last["action"]] = e.get(last["action"], 0) + 1
     longest = max(rows, key=lambda r: r["touches"], default=None)

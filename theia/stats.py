@@ -8,13 +8,13 @@ from .events import Rally
 ACTION_COLS = {"serve": "serves", "reception": "receptions", "set": "sets",
                "attack": "attacks", "block": "block_touches", "dig": "digs"}
 CREDIT_COLS = ["aces", "service_errors", "reception_errors", "kills", "attack_errors",
-               "block_points", "dig_errors", "errors"]
+               "block_points", "dig_errors", "errors", "unclear"]
 CREDIT_MAP = {"ace": "aces", "service_error": "service_errors", "reception_error": "reception_errors",
               "kill": "kills", "attack_error": "attack_errors", "block_point": "block_points",
-              "dig_error": "dig_errors", "error": "errors"}
+              "dig_error": "dig_errors", "error": "errors", "unclear": "unclear"}
 COLUMNS = ["player", "team", "number", "points", "kills", "attacks", "attack_errors", "hit_pct",
            "aces", "serves", "service_errors", "block_points", "block_touches", "digs", "dig_errors",
-           "receptions", "reception_errors", "sets", "errors", "total_errors"]
+           "receptions", "reception_errors", "sets", "errors", "total_errors", "unclear"]
 
 
 def player_stats(rallies: list[Rally]) -> pd.DataFrame:
@@ -55,6 +55,7 @@ def merge_stats(frames: list[pd.DataFrame]) -> pd.DataFrame:
     """Sum box scores of several segments. Side A must be the same team in every segment."""
     raw = ["team", *ACTION_COLS.values(), *CREDIT_COLS]
     df = pd.concat([f[~f.player.str.startswith("TEAM ")] for f in frames], ignore_index=True)
+    df = df.reindex(columns=df.columns.union(["unclear"], sort=False)).fillna({"unclear": 0})  # files from before the column
     # track-based ids (A-t12) are per segment; keep them apart
     seg_ids = [f"{p}@{i}" if "#" not in p else p for i, f in enumerate(frames, 1)
                for p in f.player[~f.player.str.startswith("TEAM ")]]

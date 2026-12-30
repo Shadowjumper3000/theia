@@ -8,8 +8,8 @@
  const t=r.total;
  $('#b').innerHTML=`<h1>${esc(r.name)}</h1><div class="panel"><div class="in">${totals(t)}
   <div class="row"><button class="go" onclick="shareDlg({kind:'player'},'my results and clips')">Share my results</button></div></div></div>
-  <div class="panel"><h2>Matches</h2><div class="in"><table class="num"><tr><th>Match</th><th>#</th><th>Touches</th><th>Serves</th><th>Attacks</th><th>Kills</th><th>Aces</th><th>Errors</th></tr>
-  ${r.matches.map(x=>{const s=x.stats;return`<tr><td>${esc(x.title)}</td><td>${x.number}</td>${s?`<td>${s.touches}</td><td>${s.actions.serve||0}</td><td>${s.actions.attack||0}</td><td>${s.kills}</td><td>${s.aces}</td><td>${Object.values(s.errors).reduce((a,b)=>a+b,0)}</td>`:'<td colspan="6" class="mut">not analysed</td>'}</tr>`}).join('')}</table></div></div>
+  <div class="panel"><h2>Matches</h2><div class="in"><table class="num"><tr><th>Match</th><th>#</th><th>Touches</th><th>Serves</th><th>Attacks</th><th>Kills</th><th>Aces</th><th>Unclear</th><th>Errors</th></tr>
+  ${r.matches.map(x=>{const s=x.stats;return`<tr><td>${esc(x.title)}</td><td>${x.number}</td>${s?`<td>${s.touches}</td><td>${s.actions.serve||0}</td><td>${s.actions.attack||0}</td><td>${s.kills}</td><td>${s.aces}</td><td>${s.unclear}</td><td>${Object.values(s.errors).reduce((a,b)=>a+b,0)}</td>`:'<td colspan="7" class="mut">not analysed</td>'}</tr>`}).join('')}</table></div></div>
   <div class="panel"><h2>My best clips</h2><div class="in">${r.clips.length?r.clips.map(c=>`<div class="mut">Rally ${c.rally}, ${esc(c.actions.join(', '))} <button onclick="shareDlg({kind:'pclip',match:'${esc(c.match)}',name:'${esc(c.file)}'},'this clip')">Share</button></div>
    <video controls preload="none" src="/api/me/clip/${encodeURIComponent(c.match)}/${encodeURIComponent(c.file)}"></video>`).join(''):'<span class="mut">No clips with your number yet.</span>'}</div></div>`})();
 </script></body></html>
