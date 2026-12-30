@@ -592,10 +592,10 @@ def shirt_numbers(mid: str) -> tuple[dict, dict]:
 
 def match_rallies(mid: str) -> list[dict]:
     """All rallies of a match in order, numbered across its videos (same numbering as the clips),
-    with the touches of each and the running match score."""
+    with the touches of each and the running score of its set (each video is a set)."""
     out = home() / "output" / GAME_ID
     g = game()
-    rows, offset, score = [], 0, {"A": 0, "B": 0}
+    rows, offset = [], 0
     nums, names = shirt_numbers(mid)
     for pos, sid in enumerate(match_sets(mid), 1):
         rp, tp = out / f"{sid}_ball_rallies.csv", out / f"{sid}_ball_touches.csv"
@@ -609,15 +609,13 @@ def match_rallies(mid: str) -> list[dict]:
         fps = json.loads((g.set(sid).work / "meta.json").read_text())["fps"]
         H = our_labels(sid, fps)
         for i, r in enumerate(R.itertuples()):
-            if r.winner in score and not r.ignore:
-                score[r.winner] += 1
             nxt = float(R.start_s.iloc[i + 1]) if i + 1 < len(R) else None
             t = T[(T.frame >= int(r.start_s * fps) - 1) & (T.frame <= int(r.end_s * fps) + 1)]
             rows.append({"n": int(r.rally) + offset, "set": sid, "rally": int(r.rally), "start_s": float(r.start_s),
                          "end_s": float(r.end_s), "serving_team": r.serving_team, "touches": int(r.touches),
-                         "sequence": r.sequence, "winner": r.winner if r.winner in score else None, "end": r.end,
+                         "sequence": r.sequence, "winner": r.winner if r.winner in ("A", "B") else None, "end": r.end,
                          "review": why[i], "next_start_s": nxt, "ignore": bool(r.ignore), "fixed": bool(r.fixed), "reviewed": bool(r.reviewed), "added": bool(r.added),
-                         "score_A": score["A"], "score_B": score["B"],
+                         "score_A": int(r.score_A), "score_B": int(r.score_B),
                          "clip_a": max(0.0, float(r.start_s) - 4.0), "fps": fps,
                          "touch_list": touch_entries(t, H, int((r.start_s - 1) * fps),
                                                      int(min(r.end_s + 3, (nxt - 2) if nxt else 1e9) * fps), fps,
@@ -643,10 +641,6 @@ def api_matches():
             videos.append({"id": sid, "label": set_label(sid), "analysed": bool(rs), "rallies": sum(1 for r in rs if not r["ignore"]),
                            "actual": g.set_config(sid).get("winner"), "flags": sum(1 for r in rs if r["flag"]),
                            "score_A": rs[-1]["score_A"] if rs else None, "score_B": rs[-1]["score_B"] if rs else None})
-        prev = {"A": 0, "B": 0}
-        for v in videos:
-            if v["analysed"]:
-                v["score_A"], v["score_B"], prev = v["score_A"] - prev["A"], v["score_B"] - prev["B"], {"A": v["score_A"], "B": v["score_B"]}
         out_dir = home() / "output" / GAME_ID
         for i, v in enumerate(videos, 1):  # counted score that no finished set can have: the analysis missed or invented rallies
             target = set_target(i)
@@ -668,7 +662,7 @@ def api_matches():
         names = team_names(sets[0])
         res.append({"id": mid, "games_A": won.count("A"), "games_B": won.count("B"), "games_decided": len(won), "to_review": sum(1 for v in videos if v["review"]), "rallies_to_review": sum(1 for r in rallies if r["flag"]), "name": match_name(mid), "title": m.get("title", mid), "date": m.get("date"), "teams": names,
                     "videos": videos, "rallies": sum(1 for r in rallies if not r["ignore"]),
-                    "score_A": rallies[-1]["score_A"] if rallies else 0, "score_B": rallies[-1]["score_B"] if rallies else 0,
+                    "score_A": sum(v["score_A"] or 0 for v in videos), "score_B": sum(v["score_B"] or 0 for v in videos),  # points, all sets
                     "reel": (out / f"{mid}_reel.mp4").exists(), "clips": read_csv(out / f"{mid}_clips" / "clips.csv"),
                     "first_set": sets[0]})
     return sorted(res, key=lambda m: m["date"] or "", reverse=True)
@@ -837,7 +831,8 @@ def api_analytics(mid: str):
     return {"teams": teams, "rallies": len(rows), "decided": sum(1 for r in rows if r["winner"]), "stats": st,
             "avg_touches": round(sum(r["touches"] for r in rows) / len(rows), 1) if rows else 0,
             "longest": {"n": longest["n"], "touches": longest["touches"]} if longest else None,
-            "lead": [r["score_A"] - r["score_B"] for r in rows],
+            "lead": [r["score_A"] - r["score_B"] for r in rows],  # of the set, back to 0 with each new one
+            "set_starts": [i for i in range(1, len(rows)) if rows[i]["set"] != rows[i - 1]["set"]],
             "players": match_players(mid)}
 
 
