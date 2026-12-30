@@ -107,3 +107,37 @@ def test_every_static_file_of_the_pages_is_served(client):
     for n in names:
         assert anon.get(n).status_code == 200, n
     assert anon.get("/static/index.html").status_code == 404  # only the listed names
+
+
+def test_score_restarts_each_set_and_set_warning_sees_hand_fixes(client, tmp_path):
+    import pandas as pd
+
+    c, _ = client
+    from theia import fixes, share, web
+
+    g = web.game()
+    out = tmp_path / "output" / web.GAME_ID
+    out.mkdir(parents=True, exist_ok=True)
+    for sid, n in (("s1", 25), ("s2", 27)):  # s2: two rallies too many until a person removes them
+        video = tmp_path / f"{sid}.mp4"
+        video.touch()
+        g.add_set(sid, None, 0, None, video)
+        web.assign_match(sid, "Us vs Them")
+        (g.set(sid).work / "meta.json").write_text('{"fps": 30}')
+        pd.DataFrame({"rally": range(1, n + 1), "start_s": [20.0 * i for i in range(n)], "end_s": [20.0 * i + 5 for i in range(n)],
+                      "serving_team": "A", "touches": 1, "sequence": "A serve", "end": "whistle", "winner": "A",
+                      "score_A": range(1, n + 1), "score_B": 0}
+                     ).to_csv(out / f"{sid}_ball_rallies.csv", index=False)
+    mid = next(iter(g.load()["matches"]))
+    assert c.get("/api/matches").json()[0]["videos"][1]["after_end"] == 2
+    for start_s in (0.0, 20.0):
+        fixes.save("s2", start_s, {"ignore": True})
+    rows = c.get(f"/api/matches/{mid}/rallies").json()
+    assert [(r["score_A"], r["score_B"]) for r in rows if r["set"] == "s2"][:3] == [(0, 0), (0, 0), (1, 0)]
+    shared = share.content({"kind": "match", "target": {"match": mid}})["rallies"]
+    assert shared[24]["score"] == [25, 0] and shared[-1]["score"] == [25, 0]
+    m = c.get("/api/matches").json()[0]
+    assert [(v["score_A"], v["after_end"]) for v in m["videos"]] == [(25, 0), (25, 0)] and m["score_A"] == 50
+    a = c.get(f"/api/matches/{mid}/analytics").json()
+    first = a["set_starts"][0]  # rows of s2 without the two ignored ones
+    assert first == 25 and a["lead"][first - 1:first + 2] == [25, 1, 2]
