@@ -331,7 +331,7 @@ def cmd_actions(args):
 
     from .stats import player_stats, rally_log, touch_log
 
-    from . import fixes
+    from . import courtside, fixes
 
     game = Game.open(args.game)
     s = _settings(game, args.settings)
@@ -358,8 +358,13 @@ def cmd_actions(args):
             print(f"[{sid}] no candidates yet: `theia candidates {game.id} {sid}`")
             continue
         model = shared or train_game({**donors, **{k: v for k, v in inputs.items() if k != sid}})
-        touches, rallies = run_set(model, inputs[sid], s)
         fps = inputs[sid]["meta"]["fps"]
+        court = courtside.for_set(game, sid, fps)
+        if court is not None:
+            print(f"[{sid}] calibrated: team by side of the net (finds people once, then cached)")
+        touches, rallies = run_set(model, inputs[sid], s, court)
+        if court is not None:
+            court.close()
         sp = game.set(sid)
         cands = pd.read_csv(sp.work / "candidates.csv").drop_duplicates("frame")[["frame", "image_xy"]]
         pred, _ = model.predict(inputs[sid]["frames"], inputs[sid]["img"], inputs[sid]["traj"], adjust=s.action_prior_strength)
