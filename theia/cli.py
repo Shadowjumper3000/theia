@@ -331,6 +331,8 @@ def cmd_actions(args):
 
     from .stats import player_stats, rally_log, touch_log
 
+    from . import fixes
+
     game = Game.open(args.game)
     s = _settings(game, args.settings)
     inputs = {}
@@ -366,6 +368,8 @@ def cmd_actions(args):
         touches.to_csv(sp.out("ball_touches.csv"), index=False)
         log = rally_log(rallies, fps)
         log.to_csv(sp.out("ball_rallies.csv"), index=False)
+        if game.id == "web" and "start_s" in log:
+            fixes.apply(sid, log)  # says which hand fixes no longer find their rally
         player_stats(rallies).to_csv(sp.out("ball_stats.csv"), index=False)
         touch_log(rallies, fps).to_csv(sp.out("ball_touch_log.csv"), index=False)
         last = log.iloc[-1] if len(log) else {"score_A": 0, "score_B": 0}
