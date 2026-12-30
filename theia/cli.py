@@ -361,7 +361,7 @@ def cmd_actions(args):
         fps = inputs[sid]["meta"]["fps"]
         court = courtside.for_set(game, sid, fps)
         if court is not None:
-            print(f"[{sid}] calibrated: team by side of the net (finds people once, then cached)")
+            print(f"[{sid}] calibrated: team by side of the net (reads the video once, then cached)")
         touches, rallies = run_set(model, inputs[sid], s, court)
         if court is not None:
             court.close()

@@ -185,7 +185,10 @@ class CourtSides:
 def for_set(game, sid: str, fps: float) -> CourtSides | None:
     """The court cue of one set; None without a calibration or without its video (nothing changes then)."""
     court, video = court_of(game, sid), game.video_for(sid)
-    if court is None or not Path(video).exists():
+    if court is None:
+        return None
+    if not Path(video).exists():
+        print(f"[{sid}] calibrated, but its video is missing: team from the model alone")
         return None
     work = game.set(sid).work
     return CourtSides(video, court, pd.read_csv(work / "balls_vballnet.csv"), fps, work)
