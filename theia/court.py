@@ -19,30 +19,23 @@ NET_X = 9.0
 ATTACK_DIST = 3.0  # attack line distance from the net
 
 # Keypoints offered during calibration, in click order: (label, where exactly to click, court xy).
-# Labels assume the camera looks along the court from behind side A's endline, which is
-# how most amateur footage is shot. From a side-on camera, "near" means side A's half.
-# y=0 is the LEFT sideline as seen from the camera.
+# The names say nothing about the camera, so any position works. Seen from above with end 1
+# (x=0, team A's end) on the left, sideline 1 (y=0) is at the top and sideline 2 (y=9) at the bottom.
 KEYPOINTS: list[tuple[str, str, tuple[float, float]]] = [
-    ("NEAR endline x LEFT sideline",
-     "Corner of the court closest to the camera, on the left.", (0.0, 0.0)),
-    ("NEAR endline x RIGHT sideline",
-     "Corner of the court closest to the camera, on the right.", (0.0, 9.0)),
-    ("FAR endline x RIGHT sideline",
-     "Back corner on the far side of the net, on the right.", (18.0, 9.0)),
-    ("FAR endline x LEFT sideline",
-     "Back corner on the far side of the net, on the left.", (18.0, 0.0)),
-    ("CENTRE line x LEFT sideline",
-     "Where the line under the net meets the left sideline (floor, below the net post side).", (9.0, 0.0)),
-    ("CENTRE line x RIGHT sideline",
-     "Where the line under the net meets the right sideline.", (9.0, 9.0)),
-    ("NEAR attack line x LEFT sideline",
-     "3 m line on the camera's side of the net, left end.", (6.0, 0.0)),
-    ("NEAR attack line x RIGHT sideline",
-     "3 m line on the camera's side of the net, right end.", (6.0, 9.0)),
-    ("FAR attack line x LEFT sideline",
-     "3 m line on the far side of the net, left end.", (12.0, 0.0)),
-    ("FAR attack line x RIGHT sideline",
-     "3 m line on the far side of the net, right end.", (12.0, 9.0)),
+    (f"{line} x sideline {n}", hint, (x, y))
+    for line, x, hint in (("End 1 endline", 0.0, "Corner of the court at end 1."),
+                          ("End 2 endline", 18.0, "Corner of the court at end 2."),
+                          ("Centre line", 9.0, "Where the line under the net meets the sideline (on the floor)."),
+                          ("End 1 attack line", 6.0, "3 m line in the end 1 half."),
+                          ("End 2 attack line", 12.0, "3 m line in the end 2 half."))
+    for n, y in ((1, 0.0), (2, 9.0))
+]
+
+# Optional extra clicks: anywhere along an endline, away from its corners. Only x is known. Points on the
+# two sidelines alone hardly say how much the lens bends; a third point on the near endline does.
+LINE_POINTS: list[tuple[str, str, float]] = [
+    (f"Middle of end {n} endline", "Anywhere on this endline, about halfway between its corners.", x)
+    for n, x in ((1, 0.0), (2, 18.0))
 ]
 
 # Line segments for drawing the court, in court metres.
@@ -83,14 +76,22 @@ class Court:
     court_points: np.ndarray
     image_size: tuple[int, int] = (1920, 1080)  # (w, h)
     k1: float = 0.0
+    line_points: np.ndarray | None = None  # (n, 3): image u, v and the court x of the line it lies on
 
     @classmethod
-    def from_points(cls, image_points, court_points, image_size=(1920, 1080), k1: float | None = None) -> "Court":
+    def from_points(cls, image_points, court_points, image_size=(1920, 1080), k1: float | None = None,
+                    line_points=()) -> "Court":
         img = np.asarray(image_points, dtype=np.float64).reshape(-1, 2)
         crt = np.asarray(court_points, dtype=np.float64).reshape(-1, 2)
         if len(img) < 4:
             raise ValueError("need at least 4 point correspondences")
         size = (int(image_size[0]), int(image_size[1]))
+        lines = np.asarray(line_points, dtype=np.float64).reshape(-1, 3)
+        if len(lines):
+            fits = [(*_fit_with_lines(img, crt, lines, size, k), k)
+                    for k in (np.linspace(-0.5, 0.2, 141) if k1 is None else [k1])]
+            _, H, k1 = min(fits, key=lambda f: f[0])
+            return cls(H, img, crt, size, float(k1), lines)
         if k1 is None:
             k1 = _fit_k1(img, crt, size) if len(img) >= 6 else 0.0
         H = _homography(_undistort(img, size, k1), crt)
@@ -112,7 +113,10 @@ class Court:
 
     def reprojection_error(self) -> float:
         """Mean error in metres of the clicked points after mapping to the court."""
-        return float(np.linalg.norm(self.to_court(self.image_points) - self.court_points, axis=1).mean())
+        err = np.linalg.norm(self.to_court(self.image_points) - self.court_points, axis=1)
+        if self.line_points is not None and len(self.line_points):
+            err = np.r_[err, np.abs(self.to_court(self.line_points[:, :2])[:, 0] - self.line_points[:, 2])]
+        return float(err.mean())
 
     def save(self, path: str | Path) -> None:
         pts = [
@@ -120,6 +124,8 @@ class Court:
             for c, i in zip(self.court_points, self.image_points)
         ]
         data = {"image_size": list(self.image_size), "k1": self.k1, "points": pts}
+        if self.line_points is not None and len(self.line_points):
+            data["line_points"] = self.line_points.tolist()
         Path(path).write_text(json.dumps(data, indent=2))
 
     @classmethod
@@ -127,14 +133,41 @@ class Court:
         data = json.loads(Path(path).read_text())
         pts = data["points"]
         return cls.from_points([p["image"] for p in pts], [p["court"] for p in pts],
-                               data.get("image_size", (1920, 1080)), data.get("k1"))
+                               data.get("image_size", (1920, 1080)), data.get("k1"), data.get("line_points", ()))
+
+    def mirrored(self) -> bool:
+        """True if the sidelines (or ends) were clicked swapped: the fit is exact, but it shows the court
+        from below the floor, which breaks everything that reconstructs the camera."""
+        step = 1.0  # px
+        p = np.asarray(self.image_points)
+        o = self.to_court(p)
+        du, dv = self.to_court(p + [step, 0]) - o, self.to_court(p + [0, step]) - o
+        # image y points down, court drawn from above has y down too: a real camera keeps the orientation
+        return bool(np.median(du[:, 0] * dv[:, 1] - du[:, 1] * dv[:, 0]) < 0)
+
+    def lines_image(self, samples: int = 90) -> list[np.ndarray]:
+        """The court lines as image polylines (sampled, so they follow the lens). Parts behind the camera,
+        or so far outside the frame that the lens model folds them back, are left out."""
+        Hi = self.H_inv
+        ref = np.c_[self.court_points, np.ones(len(self.court_points))] @ Hi[2]
+        K = _intrinsics(self.image_size)
+        out = []
+        for a, b in COURT_LINES:
+            seg = np.linspace(a, b, samples)
+            h = np.c_[seg, np.ones(samples)] @ Hi.T
+            ok = h[:, 2] * np.sign(np.median(ref)) > 1e-3 * np.abs(ref).max()
+            und = h[:, :2] / np.where(ok, h[:, 2], 1.0)[:, None]
+            r2 = (((und - K[:2, 2]) / K[0, 0]) ** 2).sum(axis=1)
+            ok &= (1 + 3 * self.k1 * r2 > 0) & (r2 < 25)
+            img = _distort(und, self.image_size, self.k1)
+            for run in np.split(np.arange(samples), np.flatnonzero(np.diff(ok.astype(int))) + 1):
+                if ok[run[0]] and len(run) > 1:
+                    out.append(img[run])
+        return out
 
     def draw_overlay(self, frame: np.ndarray, color=(0, 255, 255)) -> np.ndarray:
         out = frame.copy()
-        for a, b in COURT_LINES:
-            seg = np.linspace(a, b, 30)  # sample so lines follow the projection
-            img = self.to_image(seg).round().astype(np.int32)
-            cv2.polylines(out, [img], False, color, 2, cv2.LINE_AA)
+        cv2.polylines(out, [l.round().astype(np.int32) for l in self.lines_image()], False, color, 2, cv2.LINE_AA)
         return out
 
 
@@ -155,9 +188,11 @@ Court calibration
 Click where court lines cross, on the FLOOR, in the order shown at the top of the window.
   * Use the volleyball court lines (9 m x 18 m). In multi-sport halls they share the floor
     with other lines; the volleyball court is the one the net stands on.
+  * End 1 is team A's end. Seen from above with end 1 on the left, sideline 1 is at the top.
+    The camera may stand anywhere: behind an end, at a corner, at the side.
   * Click the outer edge of a line intersection; lines belong to the area they bound.
-  * Side A = the half nearest the camera. Keep it that way for every calibration of the
-    same match so the stats of different camera positions merge.
+  * Keep end 1 the same physical end for every calibration of a match, so the stats of
+    different camera positions merge.
   * 4 points minimum; click every point you can see. With 6+ the lens distortion of
     wide-angle cameras (GoPro) is corrected, which matters a lot.
   * After 4 points the fitted court is drawn in cyan: it should sit on the real lines.
@@ -180,13 +215,13 @@ def _panel(img, x0, y0, x1, y1, alpha=0.65) -> None:
 
 
 def _mini_court(img, origin, current: int | None, clicks) -> None:
-    """Top-down sketch, camera at the bottom, showing where the current point is."""
+    """Top-down sketch, end 1 at the bottom, showing where the current point is."""
     s = 11  # px per metre
     ox, oy = origin
     pad = 18
     w, h = int(WIDTH * s), int(LENGTH * s)
     cv2.rectangle(img, (ox - pad, oy - pad - 16), (ox + w + pad, oy + h + pad + 18), (30, 30, 30), -1)
-    _text(img, "court (camera below)", (ox - pad + 4, oy - pad - 2), 0.45)
+    _text(img, "court (end 1 below)", (ox - pad + 4, oy - pad - 2), 0.45)
 
     def pt(x, y):
         return int(ox + y * s), int(oy + h - x * s)
@@ -371,6 +406,27 @@ def _residual(img, crt, size, k1) -> float:
         return np.inf
     proj = cv2.perspectiveTransform(und.reshape(-1, 1, 2), H).reshape(-1, 2)
     return float(np.linalg.norm(proj - crt, axis=1).mean())
+
+
+def _fit_with_lines(img, crt, lines, size, k1: float) -> tuple[float, np.ndarray]:
+    """(rms in pixels, image->court homography) for one k1, from point and point-on-line clicks.
+    A point on the court line x = x0 is one linear equation in H, a full point two (normalised DLT)."""
+    und = _undistort(np.vstack([img, lines[:, :2]]), size, k1)
+    T = np.linalg.inv(_intrinsics(size))  # pixels -> about [-1, 1]
+    S = np.array([[1 / 9, 0, -1], [0, 1 / 9, -0.5], [0, 0, 1]])  # court metres -> about [-1, 1]
+    p = np.c_[und, np.ones(len(und))] @ T.T
+    q = np.c_[crt, np.ones(len(crt))] @ S.T
+    rows = []
+    for (u, (x, y, _)) in zip(p, q):
+        rows += [np.r_[u, 0 * u, -x * u], np.r_[0 * u, u, -y * u]]
+    rows += [np.r_[u, 0 * u, -(x0 / 9 - 1) * u] for u, x0 in zip(p[len(img):], lines[:, 2])]
+    H = np.linalg.inv(S) @ np.linalg.svd(np.array(rows))[2][-1].reshape(3, 3) @ T
+    proj = cv2.perspectiveTransform(crt.reshape(-1, 1, 2), np.linalg.inv(H)).reshape(-1, 2)
+    res = list(np.linalg.norm(_distort(proj, size, k1) - img, axis=1))
+    for u, x0 in zip(und[len(img):], lines[:, 2]):
+        a, b, c = H.T @ [1.0, 0.0, -x0]  # that court line, in the undistorted image
+        res.append(abs(a * u[0] + b * u[1] + c) / np.hypot(a, b))
+    return float(np.sqrt(np.mean(np.square(res)))), H / H[2, 2]
 
 
 def _fit_k1(img, crt, size) -> float:
