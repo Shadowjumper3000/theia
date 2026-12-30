@@ -86,6 +86,10 @@ theia overlay 2026-09-27_match set3            # the rallies with ball, touches,
 theia clips 2026-09-27_match                   # clips and `theia reel` carry the same overlay; --no-overlay for plain cuts
 ```
 
+- The model learned which team touched from one camera position. With a court calibration for the set's video, the
+  side of the net decides instead: how large the ball looks says how far away it is, and a person behind a baseline
+  names the server. This reads the video once around each touch (and runs the person detector a few times per rally);
+  without a calibration nothing changes.
 - Rendered videos tag near-side players with the shirt number voted over their track ("wears this number", not
   "touched the ball"); stats never use the tags. The first render reads the video (slow), later ones use
   `work/<game>/<set>/tag_reads_*.csv`.

@@ -8,6 +8,7 @@ second view is the ball's trajectory around the touch. Classifiers on both predi
   team:   A (near the camera) / B (far), for touches.
 A rally grammar then decodes action and team together, and the serve sequence gives each
 rally's winner. Everything works from the ball alone: no calibration, no player detection.
+With a court calibration the side of the net is a second, position-independent cue for the team (courtside.py).
 Training images are cut straight from the labelling contact sheets (labelsheets.py), so no
 video has to be decoded again.
 """
@@ -317,12 +318,13 @@ def serve_hit(serve: np.ndarray, frames: np.ndarray, p_serve: np.ndarray, fps: f
     return keep, start
 
 
-def decode_rally(probs: np.ndarray, p_a: np.ndarray, floor: float = 1e-3) -> tuple[list[str], list[str]]:
+def decode_rally(probs: np.ndarray, p_a: np.ndarray, floor: float = 1e-3,
+                 serve_a: float | None = None) -> tuple[list[str], list[str]]:
     """Viterbi over one rally's touches, deciding action and team together. probs: (n,
     len(TOUCHES)) classifier probabilities (renormalised over touch classes); p_a: (n,)
     probability that each touch is team A's. Team is part of the state because the
     grammar hinges on "same team as the previous touch?", and one hard team error would
-    otherwise derail the whole rally."""
+    otherwise derail the whole rally. serve_a: probability that team A served, from a cue outside the touches."""
     n = len(p_a)
     if n == 0:
         return [], []
@@ -333,6 +335,8 @@ def decode_rally(probs: np.ndarray, p_a: np.ndarray, floor: float = 1e-3) -> tup
     trans = np.array([[np.log(_GRAMMAR.get((a, b, ta == tb), floor)) for b, tb in states] for a, ta in states])
     trans[:, [b == "serve" for b, _ in states]] = -np.inf  # a serve only opens a rally
     score = np.array([np.log(_START.get(a, floor)) for a, _ in states]) + emit[0]
+    if serve_a is not None:  # a rally that opens with anything but a serve was served by the other team
+        score += np.log([serve_a if (t == "A") == (a == "serve") else 1 - serve_a for a, t in states])
     back = np.zeros((n, len(states)), dtype=int)
     for i in range(1, n):
         cand = score[:, None] + trans
@@ -374,9 +378,10 @@ def keep_touches(p: np.ndarray, frames: np.ndarray, fps: float, hi: float, lo: f
 
 def decode_touches(pred: pd.DataFrame, touch_p: np.ndarray, fps: float, gap_s: float = 4.0,
                    touch_threshold: float = 0.5, lo_threshold: float | None = None, hys_s: float = 3.0,
-                   serve_threshold: float | None = None) -> pd.DataFrame:
+                   serve_threshold: float | None = None, court=None) -> pd.DataFrame:
     """Keep likely touches (see keep_touches), split them into rallies at gaps, merge the candidates of the serve
-    (see serve_hit) and decode each rally with the grammar (adds `decoded` action and `decoded_team`)."""
+    (see serve_hit) and decode each rally with the grammar (adds `decoded` action and `decoded_team`). With `court`
+    (courtside.CourtSides) the side of the net replaces the model's team by as much as it is sure."""
     keep = keep_touches(pred.p_touch.to_numpy(), pred.frame.to_numpy(), fps, touch_threshold, lo_threshold, hys_s)
     if serve_threshold is not None and "p_serve" in pred:  # a likely serve opens a rally even when P(touch) is low (far serves, aces)
         keep |= pred.p_serve.to_numpy() >= serve_threshold
@@ -392,8 +397,14 @@ def decode_touches(pred: pd.DataFrame, touch_p: np.ndarray, fps: float, gap_s: f
     t, pt = t[one].copy(), pt[one]
     t["decoded"] = ""
     t["decoded_team"] = ""
+    if court is not None and len(t):
+        side, sure = np.array([court.touch(int(f)) for f in t.frame]).T
+        t["p_a"] = (1 - sure) * t.p_a.to_numpy() + sure * side
+    last = -1
     for _, idx in t.groupby("rally_seq").indices.items():
-        acts, teams = decode_rally(pt[idx], t.p_a.iloc[idx].to_numpy())
+        serve_a = None if court is None else court.serve(int(t.start_frame.iloc[idx[0]]), last)
+        last = int(t.frame.iloc[idx[-1]])
+        acts, teams = decode_rally(pt[idx], t.p_a.iloc[idx].to_numpy(), serve_a=serve_a)
         t.iloc[idx, t.columns.get_loc("decoded")] = acts
         t.iloc[idx, t.columns.get_loc("decoded_team")] = teams
     return t
@@ -546,11 +557,11 @@ def evaluate(model: ActionModel, inputs: dict[str, dict]) -> dict:
     return res
 
 
-def run_set(model: ActionModel, d: dict, s) -> tuple[pd.DataFrame, list]:
-    """Touches (decoded) and rallies for one set."""
+def run_set(model: ActionModel, d: dict, s, court=None) -> tuple[pd.DataFrame, list]:
+    """Touches (decoded) and rallies for one set; `court` (courtside.CourtSides) where the video is calibrated."""
     pred, touch_p = model.predict(d["frames"], d["img"], d["traj"], adjust=s.action_prior_strength)
     touches = decode_touches(pred, touch_p, d["meta"]["fps"], s.action_rally_gap_s, s.action_touch_threshold,
-                             s.action_touch_lo, s.action_hys_s, s.action_serve_thr)
+                             s.action_touch_lo, s.action_hys_s, s.action_serve_thr, court)
     fps, far, points = d["meta"]["fps"], d.get("far", []), d["points"]
     # swapped before the rallies are built: winner = next server then holds across a side change
     touches = our_team_is_a(touches, "decoded_team", fps, far)
