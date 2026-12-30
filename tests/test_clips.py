@@ -26,7 +26,7 @@ def test_loud_fast_kill_ranks_first():
     assert abs(s.peak_s[0] - 22.0) < 1e-6 and list(s.kind) == ["kill", "kill"]
 
 
-def test_kills_blocks_and_aces_are_the_moments():
+def test_kills_are_named_blocks_and_serves_are_only_points():
     frames = [60, 90,            # 1: kill, the dig behind it fails
               660,               # 2: block
               1206, 1230,        # 3: ace, the reception fails
@@ -37,11 +37,12 @@ def test_kills_blocks_and_aces_are_the_moments():
     labels = ["attack", "dig", "block", "serve", "reception", "attack", "set", "attack", "serve", "dig", "attack"]
     teams = ["A", "B", "A", "A", "B", "A", "B", "B", "A", "A", "A"]
     s = _score(_rallies(6, winner=["A"] * 5 + ["B"]), frames, labels, teams)
-    assert dict(zip(s.rally, s.kind)) == {1: "kill", 2: "block", 3: "ace"}
+    assert dict(zip(s.rally, s.kind)) == {1: "kill", 2: "point", 3: "point"}
+    assert dict(zip(s.rally, s.touch)) == {1: "attack", 2: "block", 3: "serve"}
     assert abs(s.prev_s[0] - s.peak_s[0]) < 1e-6  # no touch before the attack in rally 1
 
 
-def test_a_lone_serve_is_not_an_ace():
+def test_a_lone_serve_is_no_moment():
     assert _score(_rallies(1), [60], ["serve"], ["A"]).empty
 
 
@@ -73,26 +74,71 @@ def test_drop_and_beat_found_and_best_moment_lands_on_the_drop():
                     0.3 * np.sin(2 * np.pi * 55 * t) * np.exp(-8 * (t % 0.5)))
     d = find_drop(song.astype(np.float32), sr)
     assert abs(d["drop_s"] - 25) < 0.1 and abs(d["beat_s"] - 0.5) < 0.03
-    scored = pd.DataFrame({"hype": [1.0, 0.5, 0.2], "peak_s": [100.0, 40.0, 10.0], "spike_s": [np.nan] * 3})
-    plan, lead = plan_reel(scored.assign(set="s1"), 0.5, 25.0)
-    assert plan[-2][1] + plan[-2][2] == plan[-1][1] == 100.0  # impact is where the drop segment starts (no moments left for after it)
+    plan, lead = plan_reel(_scored([100.0, 40.0, 10.0]), 0.5, 25.0)  # half-time: 1 s beats
+    k = next(i for i, p in enumerate(plan) if p[1] == 100.0)
+    assert sum(d for _, _, d in plan[:k]) == lead and plan[k - 1][1] + plan[k - 1][2] == 100.0
+
+
+def _scored(peaks, ends=None, touch="attack", hype=None):
+    n = len(peaks)
+    return pd.DataFrame({"hype": np.linspace(1, 0.1, n) if hype is None else hype, "peak_s": peaks,
+                         "end_s": peaks if ends is None else ends, "touch": [touch] * n, "set": "s"})
 
 
 def test_reel_builds_up_to_the_drop_and_cuts_get_faster():
     from theia.clips import plan_reel
-    h = np.linspace(1, 0.1, 12)
-    scored = pd.DataFrame({"hype": h, "peak_s": 100 + 20 * np.arange(12.0), "spike_s": [np.nan] * 12, "set": "s"})
-    plan, lead = plan_reel(scored, 0.4, 30.0)  # 150 BPM song: half-time, 0.8 s beats
+    peaks = 100 + 20 * np.arange(12.0)
+    plan, lead = plan_reel(_scored(peaks), 0.4, 30.0)  # 150 BPM song: half-time, 0.8 s beats
     ends = np.cumsum([d for _, _, d in plan])
     k = int(np.argmin(abs(ends - lead))) + 1  # the drop segment starts on the best moment
-    assert plan[k][1] == 100.0
-    nb = [round(d / 0.8) for _, _, d in plan]
-    assert nb[:k - 1] == sorted(nb[:k - 1], reverse=True) and nb[k + 1:] == sorted(nb[k + 1:], reverse=True)
-    assert min(nb[k + 1:]) == 3 and max(nb) == 5  # faster after the drop than before
-    impact = lambda i: plan[i][1] + (nb[i] - 2) * 0.8
-    hype = lambda i: h[round((impact(i) - 100) / 20)]
-    pre, post = [hype(i) for i in range(k - 1)], [hype(i) for i in range(k + 1, len(plan))]
-    assert pre == sorted(pre) and post == sorted(post) and max(pre) < min(post)
+    assert plan[k][1] == 100.0 and ends[-1] <= 45
+    hit = [next(p for p in peaks if a < p < a + d) for i, (_, a, d) in enumerate(plan) if i not in (k - 1, k)]
+    before = [round((p - a) / 0.8) for p, (_, a, _) in zip(hit, plan[:k - 1] + plan[k + 1:])]
+    assert before[:k - 1] == sorted(before[:k - 1], reverse=True) and before[k - 1:] == sorted(before[k - 1:], reverse=True)
+    assert max(before) == 3 and min(before[k - 1:]) == 1  # faster after the drop than before
+    hype = [1 - 0.9 * (p - 100) / 220 for p in hit]
+    assert hype[:k - 1] == sorted(hype[:k - 1]) and hype[k - 1:] == sorted(hype[k - 1:])
+    assert max(hype[:k - 1]) < min(hype[k - 1:])
+
+
+def test_a_hit_well_before_the_rally_end_is_shown_to_the_end_on_the_beat():
+    from theia.clips import plan_reel
+    plan, lead = plan_reel(_scored([100.0, 200.0], [105.3, 204.2]), 1.0, 30.0)
+    for peak, end in ((100.0, 105.3), (200.0, 204.2)):
+        a, d = max(((a, d) for _, a, d in plan if a <= peak < a + d), key=lambda p: p[0])
+        assert a + d >= end + 1 and (peak - a) % 1.0 == 0 and d % 1.0 == 0  # the hit stays on a beat
+    k = next(i for i, p in enumerate(plan) if p[1] == 100.0)
+    assert sum(d for _, _, d in plan[:k]) == lead and plan[k][2] == 7.0  # the best one: on the drop, run to its end
+
+
+def test_a_serve_point_leaves_room_for_a_late_reception_up_to_the_cap():
+    from theia.clips import beats_after, plan_reel
+    assert beats_after(10.0, 10.7, True, 1.0) == 7  # reception detected early, the rally went on unseen
+    assert beats_after(10.0, 15.6, True, 1.0) == 7 and beats_after(10.0, 30.0, False, 1.0) == 8
+    assert beats_after(10.0, 10.0, False, 0.8) == 3  # never less than 2 s after a hit
+    plan, _ = plan_reel(_scored([50.0], [50.7], "serve"), 1.0, 20.0)
+    assert plan[-1] == ("s", 50.0, 7.0)
+
+
+def test_no_footage_twice_and_the_reel_fits_the_target_and_song():
+    from theia.clips import plan_reel
+    plan, _ = plan_reel(_scored([100.0, 105.0, 150.0], [105.0, 107.0, 150.0]), 1.0, 30.0)
+    assert sum(a <= 105.0 < a + d for _, a, d in plan) == 1  # already inside the better moment's footage
+    many = _scored(100 + 30 * np.arange(20.0), 106 + 30 * np.arange(20.0))
+    for target, dur in ((30, 999), (60, 999), (60, 55)):
+        plan, lead = plan_reel(many, 1.0, 20.0, target, dur)
+        total = sum(d for _, _, d in plan)
+        spans = sorted((a, a + d) for _, a, d in plan)
+        assert total <= target and total - lead <= dur - 20 and lead <= 20
+        assert all(x[1] <= y[0] + 1e-6 for x, y in zip(spans, spans[1:]))
+
+
+def test_only_the_models_block_chips_become_touches():
+    from theia.clips import no_block_chips
+    state = {"touches": [{"f": 10, "label": "block"}, {"f": 20, "label": "block"}, {"f": 30, "label": "serve"}]}
+    touches = pd.DataFrame({"frame": [10, 30], "decoded": ["block", "serve"]})
+    assert [t["label"] for t in no_block_chips(state, touches)["touches"]] == ["touch", "block", "serve"]
+    assert state["touches"][0]["label"] == "block" and no_block_chips(None, touches) is None
 
 
 def test_a_loud_serve_is_not_a_kill():
