@@ -1,8 +1,12 @@
+import sys
+from types import SimpleNamespace
+
 import numpy as np
 import cv2
 import pandas as pd
 
 from theia import fixes, who
+from theia.court import Court
 from theia.who import Tracker, decide, player_touches, tags_by_frame, tracks, trusted_reads, windows
 
 
@@ -88,3 +92,65 @@ def test_tag_reads_are_cached(tmp_path, monkeypatch):
     tagger = who.Tagger(tmp_path / "reads.csv")
     assert tagger(video, 30) == {} and len(seen) == 3  # source frames 30, 33, 36
     assert tagger(video, 30) == {} and len(seen) == 3
+
+
+def _court():
+    """A camera straight above: 40 px per metre, the court's corner at (200, 100)."""
+    xy = [(0, 0), (18, 0), (18, 9), (0, 9)]
+    return Court.from_points([(200 + 40 * x, 100 + 40 * y) for x, y in xy], xy, (1100, 700), k1=0.0)
+
+
+def _standing(*spots, height=80):
+    """Boxes whose feet are at these court positions of _court()."""
+    at = [(200 + 40 * x, 100 + 40 * y) for x, y in spots]
+    return np.array([[u - 20, v - height, u + 20, v] for u, v in at], float)
+
+
+def test_only_people_on_or_around_the_court_are_in_play():
+    near, far, server, seated, behind = (2, 4), (16, 4), (-3, 4), (9, 12), (25, 4)
+    boxes = _standing(near, far, server, seated, behind)
+    assert who.in_play(boxes, _court()).tolist() == [True, True, True, False, False]
+    assert who.in_play(boxes, None).all()  # no calibration: nobody is left out
+    assert who.in_play(np.empty((0, 4)), _court()).shape == (0,)
+
+
+def test_spectators_are_not_read(tmp_path, monkeypatch):
+    video = tmp_path / "v.avi"
+    out = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 30, (1100, 700))
+    for _ in range(31):
+        out.write(np.zeros((700, 1100, 3), np.uint8))
+    out.release()
+    boxes = _standing((5, 4), (9, 12))  # a player and somebody on the bench
+
+    class Tensor:
+        def __init__(self, a):
+            self.a = a
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self.a
+
+    class Det:
+        def __init__(self, _):
+            pass
+
+        def predict(self, *a, **k):
+            return [SimpleNamespace(boxes=SimpleNamespace(xyxy=Tensor(boxes), conf=Tensor(np.ones(2))))]
+
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=Det))
+    monkeypatch.setattr(who, "JerseyReader", lambda: SimpleNamespace(read_crop=lambda crop: [(7, 0.9)]))
+    touch = lambda i: str((float(boxes[i, 0] + 20), float(boxes[i, 1] + 10)))  # the ball at that person's head
+    touches = pd.DataFrame({"frame": [12, 18], "action": "dig", "decoded_team": "A", "image_xy": [touch(0), touch(1)]})
+    rallies = pd.DataFrame({"start_s": [0.0], "end_s": [1.0]})
+    read = lambda court: who.read_touches(str(video), touches, rallies, 30, court=court, log=lambda m: None)[0]
+    assert list(read(None).state) == ["confirmed", "confirmed"]
+    assert list(read(_court()).state) == ["confirmed", "unknown"]
+
+
+def test_tags_skip_people_off_court():
+    boxes = [_standing((5 + .5 * i, 12))[0] for i in range(6)]  # large and moving, beside the court
+    people = tracks(_people([[3 * i, *b, 7, 0.9] for i, b in enumerate(boxes)]))
+    assert tags_by_frame(people, 700, (), 0, 15)  # tagged without a calibration
+    assert tags_by_frame(people, 700, (), 0, 15, _court()) == {}
