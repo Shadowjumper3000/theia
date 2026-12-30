@@ -645,10 +645,10 @@ def api_matches():
         for i, v in enumerate(videos, 1):  # counted score that no finished set can have: the analysis missed or invented rallies
             target = set_target(i)
             rp = out_dir / f"{v['id']}_ball_rallies.csv"
-            full = pd.read_csv(rp) if rp.exists() else None
+            full = fixes.apply(v["id"], pd.read_csv(rp)) if rp.exists() else None  # as the rally list sees it
             end = set_end_index(full, target) if full is not None else None
-            v["lost_fixes"] = fixes.apply(v["id"], full).attrs["unmatched"] if full is not None else []
-            v["after_end"] = len(full) - end - 1 if end is not None else 0
+            v["lost_fixes"] = full.attrs["unmatched"] if full is not None else []
+            v["after_end"] = int((~full.ignore.iloc[end + 1:]).sum()) if end is not None else 0
             v["review"] = (f"counted {v['score_A']}-{v['score_B']}; a set ends at {target} with a two-point lead"
                            if v["analysed"] and not legal_score(v["score_A"], v["score_B"], target) else None)
         sd = ((sheet.get(mid) or {}).get("data") or {}).get("sets", [])
