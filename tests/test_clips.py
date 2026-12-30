@@ -1,26 +1,68 @@
 import numpy as np
 import pandas as pd
 
-from theia.clips import clip_window, score_rallies
+from theia.clips import clip_window, rally_signals, rank_rallies
 
 
-def test_loud_fast_rally_with_a_spike_ranks_first():
-    fps = 30
-    rallies = pd.DataFrame({"rally": [1, 2], "start_s": [0.0, 20.0], "end_s": [10.0, 30.0], "touches": [3, 3]})
-    touches = pd.DataFrame({"frame": [60, 660], "decoded": ["attack", "attack"], "decoded_team": ["A", "A"]})
-    cands = pd.DataFrame({"frame": [60, 660], "dv": [0.2, 0.9]})
-    speed = pd.Series([0.01, 0.05], index=[100, 700])
+def _rallies(n, **kw):
+    return pd.DataFrame({"rally": range(1, n + 1), "start_s": [20.0 * i for i in range(n)],
+                         "end_s": [20.0 * i + 10 for i in range(n)], "touches": [3] * n, "winner": ["A"] * n, **kw})
+
+
+def _score(rallies, frames, labels, teams, dv=None, speed=None, loud=None, **kw):
+    touches = pd.DataFrame({"frame": frames, "decoded": labels, "decoded_team": teams})
+    cands = pd.DataFrame({"frame": frames, "dv": dv or [0.5] * len(frames)})
+    speed = pd.Series([0.02], index=[0]) if speed is None else speed
+    loud = np.full(int(200 / 0.05), -40.0) if loud is None else loud
+    return rally_signals(rallies, touches, cands, speed, loud, 30, "A", **kw)
+
+
+def test_loud_fast_kill_ranks_first():
     loud = np.full(int(40 / 0.05), -50.0)
-    loud[int(25 / 0.05)] = -10.0
-    s = score_rallies(rallies, touches, cands, speed, loud, fps)
+    loud[int(22 / 0.05)] = -10.0
+    s = rank_rallies(_score(_rallies(2), [60, 660], ["attack"] * 2, ["A"] * 2, [0.2, 0.9],
+                            pd.Series([0.01, 0.05], index=[70, 670]), loud))
     assert list(s.rally) == [2, 1]
-    assert abs(s.peak_s[0] - 660 / fps) < 1e-6  # the attack, not the fastest ball
+    assert abs(s.peak_s[0] - 22.0) < 1e-6 and list(s.kind) == ["kill", "kill"]
 
 
-def test_clip_is_short_and_centred_on_the_hit():
-    a, b = clip_window(30)
-    assert abs(b - a - 4.0) < 1e-9 and abs(a - 27.6) < 1e-9
-    assert clip_window(1.0)[0] == 0.0
+def test_kills_blocks_and_aces_are_the_moments():
+    frames = [60, 90,            # 1: kill, the dig behind it fails
+              660,               # 2: block
+              1206, 1230,        # 3: ace, the reception fails
+              1860,              # 4: our attack, then the opponent plays on and errs
+              1890, 1920,
+              2460, 2490,        # 5: we serve and dig: their error, not an ace
+              3060]              # 6: kill, but they won it
+    labels = ["attack", "dig", "block", "serve", "reception", "attack", "set", "attack", "serve", "dig", "attack"]
+    teams = ["A", "B", "A", "A", "B", "A", "B", "B", "A", "A", "A"]
+    s = _score(_rallies(6, winner=["A"] * 5 + ["B"]), frames, labels, teams)
+    assert dict(zip(s.rally, s.kind)) == {1: "kill", 2: "block", 3: "ace"}
+    assert abs(s.prev_s[0] - s.peak_s[0]) < 1e-6  # no touch before the attack in rally 1
+
+
+def test_a_lone_serve_is_not_an_ace():
+    assert _score(_rallies(1), [60], ["serve"], ["A"]).empty
+
+
+def test_the_last_touch_counts_when_the_rally_end_is_rounded_down():
+    r = _rallies(1, end_s=[2.66])  # the reply at frame 80 is 2.667 s
+    assert _score(r, [30, 55, 80], ["serve", "reception", "set"], ["A", "B", "B"]).empty
+
+
+def test_rejected_and_other_players_points_are_left_out():
+    args = (_rallies(2), [60, 660], ["attack"] * 2, ["A"] * 2)
+    assert list(_score(*args, reject=[2.0]).rally) == [2]
+    assert list(_score(*args, times=[22.3]).rally) == [2]
+    assert rank_rallies(_score(*args, times=[])).empty
+
+
+def test_clip_runs_from_the_build_up_to_the_landing():
+    assert clip_window(30.0, 31.5, 29.0) == (27.6, 32.5)  # at least 2.4 s before, 1 s after the rally
+    assert clip_window(30.0, 30.0, 26.0) == (26.0, 32.0)  # from the previous touch; the ball still needs to land
+    a, b = clip_window(30.0, 34.0, 24.0)
+    assert a == 27.6 and b == 34.6  # too long: the build-up is trimmed first, then the tail
+    assert clip_window(1.0, 1.0, 1.0)[0] == 0.0
 
 
 def test_drop_and_beat_found_and_best_moment_lands_on_the_drop():
@@ -34,22 +76,6 @@ def test_drop_and_beat_found_and_best_moment_lands_on_the_drop():
     scored = pd.DataFrame({"hype": [1.0, 0.5, 0.2], "peak_s": [100.0, 40.0, 10.0], "spike_s": [np.nan] * 3})
     plan, lead = plan_reel(scored.assign(set="s1"), 0.5, 25.0)
     assert plan[-2][1] + plan[-2][2] == plan[-1][1] == 100.0  # impact is where the drop segment starts (no moments left for after it)
-
-
-def test_only_the_chosen_teams_spikes_and_wins_count():
-    fps = 30
-    n = 5
-    rallies = pd.DataFrame({"rally": range(1, n + 1), "start_s": [20.0 * i for i in range(n)],
-                            "end_s": [20.0 * i + 10 for i in range(n)], "touches": [4] * n,
-                            "winner": ["B", "A", "A", "A", "A"]})
-    touches = pd.DataFrame({"frame": [int(20 * i * fps) + 60 for i in range(n)], "decoded": ["attack"] * n,
-                            "decoded_team": ["B", "A", "A", "B", "A"]})
-    cands = pd.DataFrame({"frame": touches.frame, "dv": [0.9, 0.2, 0.3, 0.9, 0.4]})
-    s = score_rallies(rallies, touches, cands, pd.Series([0.02] * n, index=[int(20 * i * fps) + 90 for i in range(n)]),
-                      np.full(int(100 / 0.05), -40.0), fps)
-    assert 1 not in set(s.rally)  # B won it
-    assert 4 not in set(s.rally)  # B's attack is not A's spike, and a speed guess never competes with real attacks
-    assert s.rally[0] == 5  # A's hardest attack ranks first
 
 
 def test_reel_builds_up_to_the_drop_and_cuts_get_faster():
@@ -69,18 +95,12 @@ def test_reel_builds_up_to_the_drop_and_cuts_get_faster():
     assert pre == sorted(pre) and post == sorted(post) and max(pre) < min(post)
 
 
-def test_a_loud_serve_is_not_a_spike_but_a_loud_hard_attack_is():
-    fps = 30
-    rallies = pd.DataFrame({"rally": [1, 2], "start_s": [0.0, 20.0], "end_s": [10.0, 30.0], "touches": [3, 3]})
+def test_a_loud_serve_is_not_a_kill():
     # rally 1: "attack" right at the rally start (a serve the model got wrong); rally 2: a real one
-    touches = pd.DataFrame({"frame": [6, 660], "decoded": ["attack"] * 2, "decoded_team": ["A"] * 2})
-    cands = pd.DataFrame({"frame": [6, 660], "dv": [0.9, 0.5]})
     loud = np.full(int(40 / 0.05), -40.0)
-    loud[int(0.2 / 0.05)] = -5.0  # the serve is the loudest sound
     loud[int(22.0 / 0.05)] = -15.0  # the spike is 25 dB over the ambient
-    s = score_rallies(rallies, touches, cands, pd.Series([0.05], index=[670]), loud, fps)
-    top = s.iloc[0]
-    assert top.rally == 2 and abs(top.peak_s - 22.0) < 1e-6 and 24 < top.volume < 26
+    s = _score(_rallies(2), [6, 660], ["attack"] * 2, ["A"] * 2, loud=loud)
+    assert list(s.rally) == [2] and 24 < s.volume[0] < 26
 
 
 def test_squeaks_do_not_count_as_impacts():
