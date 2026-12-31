@@ -526,7 +526,7 @@ def api_reel(sid: str):
 
 @app.post("/api/players/{pid}/reel")
 def api_player_reel(pid: int):
-    """Highlight reel of one player: their kills, blocks and aces in rallies their team won (checked against the scoresheet)."""
+    """Highlight reel of one player: their points in rallies their team won (checked against the scoresheet)."""
     if any(j["state"] == "running" and j["kind"] == "reel" and j.get("player") == pid for j in JOBS.values()):
         raise HTTPException(409, "already making a reel for this player")
     j = new_job("reel", f"player reel {pid}", None, player=pid)
@@ -838,7 +838,7 @@ def api_analytics(mid: str):
 
 @app.get("/api/matches/{mid}/highlights")
 def api_highlights(mid: str):
-    """The match's highlight clips with who is in them (shirt number, name) and what they are (kill, block or ace)."""
+    """The match's highlight clips with who is in them (shirt number, name)."""
     out = home() / "output" / GAME_ID
     names = roster_of(mid)
     res = []
@@ -847,13 +847,12 @@ def api_highlights(mid: str):
         sid, pk = c["set"], float(c["peak_s"])
         if any(x["set"] == sid and abs(x["time_s"] - pk) < 0.5 for x in bad):
             continue
-        kind = c.get("kind") or ("kill" if c.get("kill") == "True" else "attack")  # clips cut before `kind` existed
         from .who import HYPE_ACTIONS, trusted_reads
 
         m = trusted_reads(out, sid)  # only those in contact with the ball at the highlighted moment
         hit = m[m.action.isin(HYPE_ACTIONS) & ((m.time_s - pk).abs() <= 0.8)]
         who = sorted({int(n) for n in hit.number.dropna()})
-        res.append({"file": c["file"], "rally": c["match_rally"], "type": kind, "numbers": who,
+        res.append({"file": c["file"], "rally": c["match_rally"],  "numbers": who,
                     "players": [{"number": n, "name": names.get(n)} for n in who]})
     return res
 

@@ -1,4 +1,4 @@
-"""Hype clips: find the chosen team's points (kills, blocks, aces) in what `theia actions` detected, rank them by
+"""Hype clips: find the chosen team's points in what `theia actions` detected, rank them by
 how loud, fast and violent they are, and cut the best ones from the source video.
 
 Per point (see rally_signals), four signals, each turned into a percentile
@@ -49,9 +49,9 @@ def _other(team: str) -> str:
     return "B" if team == "A" else "A"
 
 
-# "ace" and "block" are not claimed: missed touches make a long rally look like an ace, and an attack hit out after a
-# seen block looks like a block point. Team and winner hold, so the moment stays, as a "point".
-_KIND = {"attack": "kill", "block": "point", "serve": "point"}
+# No "kill", "ace" or "block" is claimed: missed touches mean the last seen attack, serve or block is often not what
+# ended the point. Team and winner hold, so the moment stays, as a "point".
+_POINT_TOUCHES = ("attack", "block", "serve")
 _COLUMNS = ["rally", "start_s", "end_s", "touches", "volume", "speed", "spike", "length", "spike_s", "peak_s", "prev_s", "kind", "touch"]
 
 
@@ -64,7 +64,7 @@ def point_touch(t: pd.DataFrame, team: str, start_s: float, fps: float):
         return None
     x = next(own.tail(1).itertuples())
     after = t[t.frame > x.frame]
-    if x.decoded not in _KIND or (after.decoded != "block").sum() > 1:
+    if x.decoded not in _POINT_TOUCHES or (after.decoded != "block").sum() > 1:
         return None
     # a serve point: the team did nothing but serve and the failed reception was seen. A lone serve is no evidence:
     # it is often a long rally whose later touches the detector missed
@@ -72,7 +72,7 @@ def point_touch(t: pd.DataFrame, team: str, start_s: float, fps: float):
         return x if (own.decoded == "serve").all() and (after.decoded != "block").any() else None
     if x.frame / fps - start_s < 0.5:  # a serve the model took for something else
         return None
-    # a kill only if both views see an attack: where they differ it is often a set, a dig or the opponent's hit
+    # an attack only if both views see one: where they differ it is often a set, a dig or the opponent's hit
     if x.decoded == "attack" and any(getattr(x, c, "attack") != "attack" for c in ("img_action", "traj_action")):
         return None
     # and the team model must say the near team too: where it says the far team the grammar alone made it ours
@@ -112,7 +112,7 @@ def rally_signals(rallies: pd.DataFrame, touches: pd.DataFrame, cands: pd.DataFr
                      - max(np.median(loud_db[w(t_s - 4, t_s + 4)]), np.median(loud_db[w(t_s - 0.5, t_s + 0.5)])),  # a sustained sound is no impact
                      "speed": post.max() if len(post) else 0.0, "spike": 0.0 if pd.isna(x.dv) else x.dv,
                      "length": r.touches, "spike_s": t_s, "peak_s": t_s,
-                     "prev_s": before.iloc[-1] / fps if len(before) else t_s, "kind": _KIND[x.decoded], "touch": x.decoded})
+                     "prev_s": before.iloc[-1] / fps if len(before) else t_s, "kind": "point", "touch": x.decoded})
     return pd.DataFrame(rows, columns=_COLUMNS)
 
 
@@ -155,7 +155,7 @@ def clip_window(peak_s: float, end_s: float, prev_s: float, max_s: float = 7.0) 
 
 
 def no_block_chips(state: dict | None, touches: pd.DataFrame) -> dict | None:
-    """`state` with the model's "block" chips shown as plain touches (see _KIND); the CSVs stay as they are.
+    """`state` with the model's "block" chips shown as plain touches (see _POINT_TOUCHES); the CSVs stay as they are.
     shortcut: a hand-labelled block the model saw too is also shown as "touch"."""
     if state is None:
         return None
