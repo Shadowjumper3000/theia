@@ -73,16 +73,14 @@ function revDraw() {
   const px = x => ox + x * s, py = y => oy + y * s;
   // the same state as the burned-in overlay (render.py: overlay_state / draw_overlay)
   const teams = ov.teams, score = sc => `${teams.A} ${sc.A}-${sc.B} ${teams.B}`;
-  const q = ov.rallies.find(r => t >= r.start_s - 0.5 && t <= r.end_s + 1.2), over = q && t > q.end_s;
+  // no end of a point is claimed (render.py: draw_overlay): the status shows only while touches are detected
+  const q = [...ov.rallies].reverse().find(r => t >= r.start_s - 0.5 && t <= r.end_s + 1.2), live = q && t <= q.end_s;
   const cw = Math.min(190, Math.max(140, dw * 0.3)), cx = ox + 12, cy = oy + 12;
-  g.fillStyle = 'rgba(12,15,30,.78)'; g.beginPath(); g.roundRect(cx, cy, cw, 56, 12); g.fill();
+  g.fillStyle = 'rgba(12,15,30,.78)'; g.beginPath(); g.roundRect(cx, cy, cw, live ? 48 : 28, 12); g.fill();
   g.fillStyle = 'rgba(255,255,255,.65)'; g.font = '600 10px Manrope,system-ui,sans-serif'; g.fillText('THEIA ANALYSIS', cx + 12, cy + 17);
-  g.fillStyle = q && !over ? '#4cd6a0' : '#7c86a3'; g.beginPath(); g.arc(cx + 17, cy + 34, 4.5, 0, 7); g.fill();
-  g.fillStyle = '#fff'; g.font = `800 ${q ? 15 : 12}px Manrope,system-ui,sans-serif`; g.fillText(q ? (over ? 'POINT' : 'RALLY LIVE') : 'BETWEEN RALLIES', cx + 28, cy + 39);
-  if (q) {
-    const p = Math.min(1, Math.max(0, (t - q.start_s) / Math.max(1, q.end_s - q.start_s)));
-    g.fillStyle = 'rgba(255,255,255,.18)'; g.fillRect(cx + 12, cy + 47, cw - 24, 3);
-    g.fillStyle = '#4cd6a0'; g.fillRect(cx + 12, cy + 47, (cw - 24) * p, 3);
+  if (live) {
+    g.fillStyle = '#4cd6a0'; g.beginPath(); g.arc(cx + 17, cy + 34, 4.5, 0, 7); g.fill();
+    g.fillStyle = '#fff'; g.font = '800 15px Manrope,system-ui,sans-serif'; g.fillText('RALLY LIVE', cx + 28, cy + 39);
   }
   // ball: a glowing dot with a short trail that stops at the first frame without a detection
   const now = Math.round(f0), trail = [];
@@ -117,7 +115,7 @@ function revDraw() {
   // bottom-left pill: score and where we are in the rally
   let txt = '';
   if (q) {
-    const seq = over ? '' : ov.touches.filter(x => x.f >= (q.start_s - 0.5) * fps && x.f <= now).map(x => x.label).slice(-4).join(' > ');
+    const seq = ov.touches.filter(x => x.f >= (q.start_s - 0.5) * fps && x.f <= now).map(x => x.label).slice(-4).join(' > ');
     txt = `Rally ${q.n}` + (q.score ? `  ·  ${score(q.score)}` : '') + (seq ? '  ·  ' + seq : '');
   }
   if (txt && dw > 500) {

@@ -100,3 +100,20 @@ def test_state_and_frame_from_saved_csvs(tmp_path, monkeypatch):
     assert yellow(draw_overlay(blank.copy(), state, 11)) == 0  # no detection: no dot
     assert not draw_overlay(blank.copy(), state, 12)[90:110, 780:820].any()  # and no trail across the gap
     assert draw_overlay(blank.copy(), s, 30).any()
+
+
+def test_no_point_is_claimed_after_the_last_detected_touch(monkeypatch):
+    said = []
+    monkeypatch.setattr(cv2, "putText", lambda img, text, *a: said.append(text))
+    state = {"w": 1280, "h": 720, "fps": 30, "teams": {"A": "Us", "B": "Them"}, "ball": [], "touches": [],
+             "rallies": [{"n": 1, "start_s": 1.0, "end_s": 4.0, "score": {"A": 2, "B": 1}},
+                         {"n": 2, "start_s": 4.5, "end_s": 6.0, "score": None}]}
+
+    def shown(second):
+        said.clear()
+        draw_overlay(np.zeros((720, 1280, 3), np.uint8), dict(state), int(second * 30))
+        return said[1:]
+
+    assert shown(2) == ["RALLY LIVE", "Rally 1   Us 2 - 1 Them"]
+    assert shown(5) == ["RALLY LIVE", "Rally 2"]  # the next rally takes over, and has no confirmed score
+    assert shown(6.5) == ["Rally 2"] and shown(9) == []  # no "POINT", no "BETWEEN RALLIES"

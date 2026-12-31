@@ -423,24 +423,20 @@ def draw_overlay(img: np.ndarray, state: dict, f: int) -> np.ndarray:
         _chip(img, _ascii(text), cx, top, col, u)
 
     now = f / fps
-    r = next((r for r in state["rallies"] if r["start_s"] - 0.5 <= now <= r["end_s"] + POINT_S), None)
-    over = r is not None and now > r["end_s"]
-    _round(img, px(14), px(14), px(270), px(74), (30, 21, 12), 0.78)
+    # The last detected touch is often not the last one, so no end of a point is claimed: the status shows only while
+    # touches are detected, and nothing is said about the time after.
+    r = next((r for r in reversed(state["rallies"]) if r["start_s"] - 0.5 <= now <= r["end_s"] + POINT_S), None)
+    live = r is not None and now <= r["end_s"]
+    _round(img, px(14), px(14), px(270), px(74 if live else 34), (30, 21, 12), 0.78)
     cv2.putText(img, "THEIA ANALYSIS", (px(30), px(36)), cv2.FONT_HERSHEY_SIMPLEX, 0.42 * u, (210, 210, 210), 1, cv2.LINE_AA)
-    dot = (163, 134, 124) if r is None or over else (160, 214, 76)
-    cv2.circle(img, (px(34), px(58)), px(6), dot, -1, cv2.LINE_AA)
-    cv2.putText(img, "BETWEEN RALLIES" if r is None else "POINT" if over else "RALLY LIVE", (px(50), px(66)),
-                cv2.FONT_HERSHEY_DUPLEX, 0.7 * u, (255, 255, 255), 1, cv2.LINE_AA)
-    if r is not None:
-        frac = min(1.0, max(0.0, (now - r["start_s"]) / max(1.0, r["end_s"] - r["start_s"])))
-        cv2.rectangle(img, (px(30), px(78)), (px(268), px(81)), (90, 90, 90), -1)
-        cv2.rectangle(img, (px(30), px(78)), (px(30) + int(px(238) * frac), px(81)), (160, 214, 76), -1)
-        head = f"Rally {r['n']}" + (f"   {_score_text(state, r['score'])}" if r["score"] else "")
-        seq = _sequence([t["label"] for t in state["touches"] if (r["start_s"] - 0.5) * fps <= t["f"] <= f])
-        text = head + ("   |   " + seq if seq and not over else "")
-    else:
+    if live:
+        cv2.circle(img, (px(34), px(58)), px(6), (160, 214, 76), -1, cv2.LINE_AA)
+        cv2.putText(img, "RALLY LIVE", (px(50), px(66)), cv2.FONT_HERSHEY_DUPLEX, 0.7 * u, (255, 255, 255), 1, cv2.LINE_AA)
+    if r is None:
         return img
-    _pill(img, px(14), img.shape[0] - px(52), _ascii(text), u)
+    head = f"Rally {r['n']}" + (f"   {_score_text(state, r['score'])}" if r["score"] else "")
+    seq = _sequence([t["label"] for t in state["touches"] if (r["start_s"] - 0.5) * fps <= t["f"] <= f])
+    _pill(img, px(14), img.shape[0] - px(52), _ascii(head + ("   |   " + seq if seq else "")), u)
     return img
 
 
