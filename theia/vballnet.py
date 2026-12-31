@@ -102,6 +102,17 @@ def prefer(first: pd.DataFrame, fallback: pd.DataFrame) -> pd.DataFrame:
     return pd.concat([r for r in rows if len(r)] or [first], ignore_index=True).sort_values("frame", ignore_index=True)
 
 
+def warn_weak_balls(balls_csv: Path, grid_model: str | None) -> None:
+    """Say so when a stored ball file was detected without the second network (only that one writes rows without a box
+    size): such a file is reused as it is and loses most rallies."""
+    if not grid_model:
+        return
+    b = pd.read_csv(balls_csv, usecols=["w", "h"])
+    if len(b) and not ((b.w == 0) & (b.h == 0)).any():
+        print(f"WARNING: {balls_csv} was detected without the second ball network ({Path(grid_model).name}): expect many "
+              "missed balls and rallies. Check that the model file is there, rename this file and run `theia candidates` again.")
+
+
 def detect_ball(video: str | Path, out_csv: Path, start: int, end: int, frames: set[int] | None = None,
                 model: str = DEFAULT_MODEL, threshold: float = 0.5, threads: int | None = None,
                 sample_fps: float | None = None, grid_model: str | None = None) -> Path:
