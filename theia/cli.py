@@ -255,7 +255,7 @@ def stage_candidates(args, set_id: str):
 
     from .ball import build_ball_track
     from .events import detect_contacts
-    from .vballnet import detect_ball
+    from .vballnet import detect_ball, warn_weak_balls
 
     game, sp, cfg, court, s = _set_context(args, set_id, need_court=False)
     video = game.video_for(set_id)
@@ -269,6 +269,7 @@ def stage_candidates(args, set_id: str):
     if not balls_csv.exists():
         detect_ball(video, balls_csv, start, end, threads=args.threads, sample_fps=s.ball_fps,
                     grid_model=s.ball_grid_model)
+    warn_weak_balls(balls_csv, s.ball_grid_model)
     ball = build_ball_track(pd.read_csv(balls_csv), start, end, H, fps, s)
     # a lower bar than analyze's contacts: the action classifier weeds out non-touches well,
     # a touch without a candidate is lost for good
@@ -332,6 +333,7 @@ def cmd_actions(args):
     from .stats import player_stats, rally_log, touch_log
 
     from . import courtside, fixes
+    from .vballnet import warn_weak_balls
 
     game = Game.open(args.game)
     s = _settings(game, args.settings)
@@ -357,6 +359,7 @@ def cmd_actions(args):
         if sid not in inputs:
             print(f"[{sid}] no candidates yet: `theia candidates {game.id} {sid}`")
             continue
+        warn_weak_balls(game.set(sid).work / "balls_vballnet.csv", s.ball_grid_model)
         model = shared or train_game({**donors, **{k: v for k, v in inputs.items() if k != sid}})
         fps = inputs[sid]["meta"]["fps"]
         court = courtside.for_set(game, sid, fps)
