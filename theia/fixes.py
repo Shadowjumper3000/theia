@@ -127,11 +127,14 @@ def save(sid: str, start_s: float, patch: dict | None, added: bool = False) -> N
     _path(sid).write_text(json.dumps(f, indent=1))
 
 
-def apply(sid: str, R: pd.DataFrame) -> pd.DataFrame:
+def apply(sid: str, R: pd.DataFrame, sheet: bool = True) -> pd.DataFrame:
     """Rallies with the fixes applied, plus `fixed` and `ignore` columns; running score recomputed without ignored ones.
-    Fixes that could not be applied are printed and listed in attrs["unmatched"]."""
+    Fixes that could not be applied are printed and listed in attrs["unmatched"]. Without `sheet`, only what people
+    corrected: nothing the scoresheet set or added."""
     R, f = R.copy(), load(sid)
-    extra = adds(sid)
+    if not sheet:
+        f = {k: v for k, v in f.items() if v.get("source") != "sheet"}
+    extra = adds(sid) if sheet else []
     if extra:  # rallies the sheet has and the video analysis missed
         add = pd.DataFrame([{"rally": 0, "start_s": a["start_s"], "end_s": a["end_s"], "serving_team": a["serving_team"],
                              "server": a["serving_team"], "touches": 0, "sequence": ADDED,

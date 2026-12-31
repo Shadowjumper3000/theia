@@ -117,3 +117,20 @@ def test_no_point_is_claimed_after_the_last_detected_touch(monkeypatch):
     assert shown(2) == ["RALLY LIVE", "Rally 1   Us 2 - 1 Them"]
     assert shown(5) == ["RALLY LIVE", "Rally 2"]  # the next rally takes over, and has no confirmed score
     assert shown(6.5) == ["Rally 2"] and shown(9) == []  # no "POINT", no "BETWEEN RALLIES"
+
+
+def test_the_sheet_score_needs_a_run_of_what_the_video_says(tmp_path, monkeypatch):
+    from theia import fixes
+    from theia.sheet import confident
+
+    al = [("match", 0, 0), ("match", 1, 1), ("mismatch", 2, 2), ("match", 3, 3), ("match", 4, 4), ("match", 5, 5),
+          ("match", 6, 6), ("match", 8, 7)]  # the last one skips a point: no part of the run
+    assert confident(al) == {0, 1, 3, 4, 5, 6} and confident(al, 4) == {3, 4, 5, 6}
+    monkeypatch.setenv("THEIA_HOME", str(tmp_path))
+    R = pd.DataFrame({"rally": [1, 2], "start_s": [1.0, 20.0], "end_s": [4.0, 22.0], "serving_team": ["A", "A"],
+                      "winner": ["A", "A"], "sequence": ["", ""]})
+    fixes.save("s", 1.0, {"winner": "B", "source": "sheet"})
+    fixes.save("s", 20.0, {"winner": "B"})
+    fixes.set_adds("s", [{"start_s": 10.0, "end_s": 12.0, "serving_team": "A", "winner": "A"}])
+    assert list(fixes.apply("s", R).winner) == ["B", "A", "B"]
+    assert list(fixes.apply("s", R, sheet=False).winner) == ["A", "B"]

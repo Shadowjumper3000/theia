@@ -193,6 +193,8 @@ SURE_P = 0.8  # an action is named from here on: right 72% of the time on held-o
 NEUTRAL = (0.35, 0.65)  # p_a in this band: no team
 RING_S, LABEL_S, POINT_S = 0.5, 1.2, 1.2  # the box is from the touch frame alone, so the ring goes before the player leaves
 TRAIL = 16  # frames
+# exact (server, winner) matches in a row before the sheet's score is shown; 2 put it a point off (issue 43)
+SCORE_RUN = 4
 ACTION_NAME = {"reception": "pass", "attack": "spike", "free-ball": "free ball"}
 NEUTRAL_BGR = (220, 220, 220)
 
@@ -292,15 +294,19 @@ def overlay_state(game, sid: str, tags: bool = False) -> dict:
     if not rp.exists():
         return state
     R = fixes.apply(sid, pd.read_csv(rp))
-    R = R[~R.ignore].reset_index(drop=True)
+    R = R[~R.ignore & ~R.added].reset_index(drop=True)  # a rally the sheet adds has only a guessed time
 
     points, matched = "", {}
     data = (get_sheet(mid) or {}).get("data")
     k = sets.index(sid) if sid in sets else None
     if data and k is not None and k < len(data["sets"]) and data["sets"][k]["points"]:
         points = data["sets"][k]["points"]
-        al = align_timed(points, data["sets"][k].get("first", "A"), R.to_dict("records"))
-        matched = {al[q][2]: al[q][1] for q in confident(al)}
+        # matched on what the video says alone: the sheet's own fixes would agree with themselves, shifted or not
+        seen = fixes.apply(sid, pd.read_csv(rp), sheet=False)
+        seen = seen[~seen.ignore].to_dict("records")
+        al = align_timed(points, data["sets"][k].get("first", "A"), seen)
+        at = {seen[al[q][2]]["start_s"]: al[q][1] for q in confident(al, SCORE_RUN)}
+        matched = {j: at[t] for j, t in enumerate(R.start_s) if t in at}
     state["rallies"] = score_rallies_shown(R, points, matched)
 
     if bp.exists():
