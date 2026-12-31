@@ -62,7 +62,8 @@ def test_clip_runs_from_the_build_up_to_the_landing():
     assert clip_window(30.0, 31.5, 29.0) == (27.6, 32.5)  # at least 2.4 s before, 1 s after the rally
     assert clip_window(30.0, 30.0, 26.0) == (26.0, 32.0)  # from the previous touch; the ball still needs to land
     a, b = clip_window(30.0, 34.0, 24.0)
-    assert a == 27.6 and b == 34.6  # too long: the build-up is trimmed first, then the tail
+    assert a == 27.6 and b == 35.0  # too long: only the build-up is trimmed, the end is never cut
+    assert clip_window(30.0, 30.7, 30.0, serve=True) == (27.6, 37.0)  # a late reception after a serve
     assert clip_window(1.0, 1.0, 1.0)[0] == 0.0
 
 

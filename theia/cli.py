@@ -665,7 +665,7 @@ def main(argv=None):
                       cmd_clips)
     cl.add_argument("--top", type=int, default=10, help="number of clips")
     cl.add_argument("--team", default="A", choices="AB", help="whose highlights (A = near the camera)")
-    cl.add_argument("--max-s", type=float, default=7.0, help="longest a clip may be, in seconds")
+    cl.add_argument("--max-s", type=float, default=7.0, help="seconds a clip is trimmed towards by shortening its build-up; its end is never cut")
     ov = stage_parser("overlay", "rallies with ball, touches, score and sound, from the saved CSVs", cmd_overlay,
                       sets_opt=False)
     ov.add_argument("target", help="a set or a match id")
