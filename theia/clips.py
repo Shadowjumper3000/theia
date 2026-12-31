@@ -49,14 +49,16 @@ def _other(team: str) -> str:
     return "B" if team == "A" else "A"
 
 
-_KIND = {"attack": "kill", "block": "block", "serve": "ace"}
-_COLUMNS = ["rally", "start_s", "end_s", "touches", "volume", "speed", "spike", "length", "spike_s", "peak_s", "prev_s", "kind"]
+# "ace" and "block" are not claimed: missed touches make a long rally look like an ace, and an attack hit out after a
+# seen block looks like a block point. Team and winner hold, so the moment stays, as a "point".
+_KIND = {"attack": "kill", "block": "point", "serve": "point"}
+_COLUMNS = ["rally", "start_s", "end_s", "touches", "volume", "speed", "spike", "length", "spike_s", "peak_s", "prev_s", "kind", "touch"]
 
 
 def point_touch(t: pd.DataFrame, team: str, start_s: float, fps: float):
     """The touch that made `team`'s point in a rally it won (`t`: the rally's touches in frame order), or None when
-    the point was the opponent's error. It is `team`'s last touch, an attack (kill), a block or a serve (ace), and the
-    opponent gets at most one more touch that is no block (the failed dig or reception; an ace needs it)."""
+    the point was the opponent's error. It is `team`'s last touch, an attack, a block or a serve, and the
+    opponent gets at most one more touch that is no block (the failed dig or reception; a serve needs it)."""
     own = t[t.decoded_team == team]
     if own.empty:
         return None
@@ -64,7 +66,7 @@ def point_touch(t: pd.DataFrame, team: str, start_s: float, fps: float):
     after = t[t.frame > x.frame]
     if x.decoded not in _KIND or (after.decoded != "block").sum() > 1:
         return None
-    # an ace: the team did nothing but serve and the failed reception was seen. A lone serve is no evidence:
+    # a serve point: the team did nothing but serve and the failed reception was seen. A lone serve is no evidence:
     # it is often a long rally whose later touches the detector missed
     if x.decoded == "serve":
         return x if (own.decoded == "serve").all() and (after.decoded != "block").any() else None
@@ -81,7 +83,7 @@ def point_touch(t: pd.DataFrame, team: str, start_s: float, fps: float):
 
 def rally_signals(rallies: pd.DataFrame, touches: pd.DataFrame, cands: pd.DataFrame, speed: pd.Series,
                   loud_db: np.ndarray, fps: float, team: str = "A", times=None, reject=()) -> pd.DataFrame:
-    """One row per point `team` made itself (kill, block or ace, see point_touch), from ball_rallies.csv,
+    """One row per point `team` made itself (see point_touch; `touch` is the action of that touch), from ball_rallies.csv,
     ball_touches.csv and candidates.csv (dv). Only rallies `team` won (the next serve or the scoresheet says who).
     `times`: one player's contacts, keeping only the points that player made. `reject`: moments a person refused.
     Signals of a moment:
@@ -110,7 +112,7 @@ def rally_signals(rallies: pd.DataFrame, touches: pd.DataFrame, cands: pd.DataFr
                      - max(np.median(loud_db[w(t_s - 4, t_s + 4)]), np.median(loud_db[w(t_s - 0.5, t_s + 0.5)])),  # a sustained sound is no impact
                      "speed": post.max() if len(post) else 0.0, "spike": 0.0 if pd.isna(x.dv) else x.dv,
                      "length": r.touches, "spike_s": t_s, "peak_s": t_s,
-                     "prev_s": before.iloc[-1] / fps if len(before) else t_s, "kind": _KIND[x.decoded]})
+                     "prev_s": before.iloc[-1] / fps if len(before) else t_s, "kind": _KIND[x.decoded], "touch": x.decoded})
     return pd.DataFrame(rows, columns=_COLUMNS)
 
 
@@ -152,6 +154,16 @@ def clip_window(peak_s: float, end_s: float, prev_s: float, max_s: float = 7.0) 
     return a, min(b, a + max_s)
 
 
+def no_block_chips(state: dict | None, touches: pd.DataFrame) -> dict | None:
+    """`state` with the model's "block" chips shown as plain touches (see _KIND); the CSVs stay as they are.
+    shortcut: a hand-labelled block the model saw too is also shown as "touch"."""
+    if state is None:
+        return None
+    seen = set(touches.frame[touches.decoded == "block"])
+    return {**state, "touches": [{**t, "label": "touch"} if t["label"] == "block" and t["f"] in seen else t
+                                 for t in state["touches"]]}
+
+
 def cut(video: str, a: float, b: float, out: Path, title: str = "", state: dict | None = None,
         width: int | None = None) -> None:
     """Frame-accurate cut with sound. With a `state` (render.overlay_state) the overlay is drawn on the cut."""
@@ -173,7 +185,7 @@ def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_
     """The match's best rallies as separate clips (all sets of the match ranked together)."""
     scored = score_parts(parts, team).drop_duplicates(["set", "rally"]).head(top)
     video = {p["set"]: p["video"] for p in parts}
-    state = {p["set"]: p.get("overlay") for p in parts}
+    state = {p["set"]: no_block_chips(p.get("overlay"), p["touches"]) for p in parts}
     out_dir.mkdir(parents=True, exist_ok=True)
     wins = [clip_window(r.peak_s, r.end_s, r.prev_s, max_s) for r in scored.itertuples()]
     scored["clip_start_s"], scored["clip_end_s"] = zip(*wins) if wins else ([], [])
@@ -267,40 +279,59 @@ def pick_track(seed: str, lib: Path | None = None, song: str = "") -> dict | Non
 MIN_BEAT_S = 0.65  # songs faster than ~92 BPM are cut in half-time: slow, one beat per hit
 
 
-def plan_reel(scored: pd.DataFrame, beat_s: float, drop_s: float, target_s: float = 45.0
-              ) -> tuple[list[tuple[str, float, float]], float]:
-    """(segments, lead_s). A segment is (set, source start_s, length_s), 2 to 4 beats long (shorter as
-    the reel builds), cut so its impact lands on its second-last beat. Intensity builds: weaker moments first, the best one hits
-    exactly on the bass drop (lead_s into the song), then the strong ones, ending on the second best."""
+MAX_AFTER_BEATS = 8  # a segment never runs longer than this past its hit
+# the last detected touch is often not the last touch: after a serve, play was seen to go on for up to about 7 s
+SERVE_AFTER_S = 7.0
+
+
+def beats_after(peak_s: float, end_s: float, serve: bool, beat_s: float) -> int:
+    """Whole beats a segment needs after its hit to show how the point ends: 1 s past the last detected touch and at
+    least 2 s past the hit (SERVE_AFTER_S past a serve), capped at MAX_AFTER_BEATS."""
+    end = max(end_s + 1.0, peak_s + (SERVE_AFTER_S if serve else 2.0))
+    return min(MAX_AFTER_BEATS, int(np.ceil((end - peak_s) / beat_s - 1e-6)))
+
+
+def plan_reel(scored: pd.DataFrame, beat_s: float, drop_s: float, target_s: float = 45.0,
+              dur_s: float = np.inf) -> tuple[list[tuple[str, float, float]], float]:
+    """(segments, lead_s). A segment is (set, source start_s, length_s) in whole beats: 1 to 3 before the hit (shorter
+    as the reel builds), then as many as the point needs to end (see beats_after). Intensity builds: weaker moments
+    first, the best one hits exactly on the bass drop (lead_s into the song), then the strong ones, ending on the
+    second best. The whole stays within `target_s` and the song (`dur_s`)."""
     while beat_s < MIN_BEAT_S:
         beat_s *= 2
-    seg = 4 * beat_s
-    moments = []
-    for r in scored.itertuples():  # hype order
-        moments.append((r.hype, r.set, r.peak_s))
-    moments.sort(reverse=True)
-    kept = []  # attacks of one rally are seconds apart: keep a moment only if no better one is within a segment
-    for m in moments:
-        if all(m[1] != k[1] or abs(m[2] - k[2]) > seg for k in kept):
-            kept.append(m)
-    (_, bset, best), rest = kept[0], kept[1:]
-    at = lambda st, impact, nb: (st, impact - (nb - 2) * beat_s, nb * beat_s)  # impact on the second-last beat
-    # the cuts speed up as intensity builds: 4 beats, then 3 before the drop; 3, then 2 after it
-    n_pre, t_pre, nbs = 0, 0.0, []
-    while n_pre < len(rest) and t_pre < 0.4 * target_s:
-        nb = 5 if n_pre < 2 else 4
-        if t_pre + nb * beat_s + seg > drop_s:  # the song must have room for the build-up
+    moments = sorted(((r.hype, r.set, r.peak_s, beats_after(r.peak_s, r.end_s, r.touch == "serve", beat_s))
+                      for r in scored.itertuples()), reverse=True)
+    best_h, bset, best, best_after = moments[0]
+    best_after = max(4, best_after)
+    # moments of one rally are seconds apart: keep one only if its footage overlaps no better one's
+    spans = [(bset, best - 4 * beat_s, best + best_after * beat_s)]
+    rest = []
+    for m in moments[1:]:
+        lo, hi = m[2] - 3 * beat_s, m[2] + m[3] * beat_s
+        if all(m[1] != st or hi <= a + 1e-6 or lo >= b - 1e-6 for st, a, b in spans):
+            spans.append((m[1], lo, hi))
+            rest.append(m)
+    build = 4 * beat_s  # the best moment's run-up, ending on the drop
+    for n in range(len(rest), -1, -1):  # as many of the strongest as fit
+        chosen = sorted(rest[:n], key=lambda m: m[0])  # weakest first
+        t_pre, nbs = 0.0, []
+        for i, m in enumerate(chosen):  # the cuts speed up: 3 beats before the hit, then 2; after the drop 2, then 1
+            nb = 3 if i < 2 else 2
+            d = (nb + m[3]) * beat_s
+            if t_pre >= 0.4 * target_s or t_pre + d + build > drop_s:  # the song must have room for the build-up
+                break
+            nbs.append(nb)
+            t_pre += d
+        post = chosen[len(nbs):]
+        post_nb = [2 if i < max(1, len(post) // 4) else 1 for i in range(len(post))]
+        tail = best_after * beat_s + sum((nb + m[3]) * beat_s for m, nb in zip(post, post_nb))
+        if t_pre + build + tail <= target_s + 1e-6 and tail <= dur_s - drop_s:
             break
-        nbs.append(nb)
-        t_pre += nb * beat_s
-        n_pre += 1
-    n_post = min(len(rest) - n_pre, max(0, int((target_s - t_pre - 2 * seg) / (2 * beat_s))))
-    chosen = sorted(rest[:n_pre + n_post], key=lambda m: m[0])  # strongest kept, weakest first
-    post_nb = [4 if i < max(1, n_post // 4) else 3 for i in range(n_post)]
-    plan = [at(st, m, nb) for (_, st, m), nb in zip(chosen[:n_pre], nbs)]
-    plan += [(bset, best - seg, seg), (bset, best, seg)]
-    plan += [at(st, m, nb) for (_, st, m), nb in zip(chosen[n_pre:], post_nb)]
-    return plan, t_pre + seg
+    at = lambda m, nb: (m[1], m[2] - nb * beat_s, (nb + m[3]) * beat_s)
+    plan = [at(m, nb) for m, nb in zip(chosen, nbs)]
+    plan += [(bset, best - build, build), (bset, best, best_after * beat_s)]
+    plan += [at(m, nb) for m, nb in zip(post, post_nb)]
+    return plan, t_pre + build
 
 
 def make_reel(parts: list[dict], out: Path, seed: str, title: str, target_s: float = 45.0,
@@ -314,11 +345,11 @@ def make_reel(parts: list[dict], out: Path, seed: str, title: str, target_s: flo
     if scored.empty:
         return None
     video = {p["set"]: p["video"] for p in parts}
-    plan, lead = plan_reel(scored, track["beat_s"], track["drop_s"], min(max(target_s, 30.0), 60.0))
+    plan, lead = plan_reel(scored, track["beat_s"], track["drop_s"], min(max(target_s, 30.0), 60.0), track["dur_s"])
     total = sum(d for _, _, d in plan)
     cuts = "".join(f"[{i}:v]setpts=PTS-STARTPTS,fps=30,scale=1280:720:force_original_aspect_ratio=decrease,"
                    f"pad=1280:720:-1:-1,setsar=1[v{i}];" for i in range(len(plan)))
-    state = {p["set"]: p.get("overlay") for p in parts}
+    state = {p["set"]: no_block_chips(p.get("overlay"), p["touches"]) for p in parts}
     tmp = tempfile.TemporaryDirectory()  # overlaid segments; removed when the reel is written
     cmd = ["ffmpeg", "-y", "-v", "error"]
     for i, (st, a, d) in enumerate(plan):
