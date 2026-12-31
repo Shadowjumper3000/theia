@@ -4,7 +4,7 @@ import pandas as pd
 
 from theia.actions import read_touches_csv
 from theia.paths import Game
-from theia.render import _score_text, _sequence, draw_overlay, one_serve, overlay_state, ring_sure, score_rallies_shown, touch_label, touch_team
+from theia.render import _sequence, draw_overlay, one_serve, overlay_state, ring_sure, score_rallies_shown, touch_label, touch_team
 from theia.who import in_reach, nearest_person, sole_reach
 
 
@@ -21,13 +21,11 @@ def test_unsure_team_is_neutral():
     assert touch_team("A", 0.1) is None  # the grammar contradicts the team model
 
 
-def test_score_is_auto_without_a_sheet_and_an_unknown_winner_moves_nothing():
+def test_a_score_only_where_the_sheet_confirms_it():
     R = pd.DataFrame({"rally": [1, 2, 3], "start_s": [0, 10, 20], "end_s": [5, 15, 25], "winner": ["A", None, "B"]})
-    s = score_rallies_shown(R)
-    assert [r["auto"] for r in s] == [True] * 3
-    assert s[1]["winner"] is None and s[1]["after"] == s[1]["before"] == {"A": 1, "B": 0}
+    assert [r["score"] for r in score_rallies_shown(R)] == [None] * 3  # counted winners give no score
     s = score_rallies_shown(R, "BBBBA", {2: 4})  # rally 3 is the sheet's fifth point
-    assert not s[2]["auto"] and s[2]["before"] == {"A": 0, "B": 4} and s[2]["after"] == {"A": 1, "B": 4}
+    assert [r["score"] for r in s] == [None, None, {"A": 0, "B": 4}]
 
 
 def test_ring_only_when_exactly_one_person_can_reach_the_ball():
@@ -46,12 +44,6 @@ def test_ring_only_on_large_players_at_the_ball():
     assert not ring_sure(big, (560, 500), 1080) and in_reach(big, (560, 500))
     assert not ring_sure(small, (530, 540), 1080)
     assert nearest_person(np.array([small, big]), (600, 640)) == 1
-
-
-def test_auto_score_says_so():
-    state = {"teams": {"A": "Us", "B": "Them"}}
-    assert _score_text(state, {"A": 1, "B": 0}, True) == "Us 1 - 0 Them  auto"
-    assert "auto" not in _score_text(state, {"A": 1, "B": 0}, False)
 
 
 def test_caption_drops_whole_actions():
@@ -93,7 +85,7 @@ def test_state_and_frame_from_saved_csvs(tmp_path, monkeypatch):
     serve, second = s["touches"]
     assert serve == {"f": 30, "label": "serve", "team": "A", "box": [580, 300, 640, 480], "number": 7}
     assert second == {"f": 60, "label": "touch", "team": None, "box": None, "number": None}  # nobody at the ball
-    assert s["rallies"][0]["auto"] and s["rallies"][0]["winner"] is None
+    assert s["rallies"][0]["score"] is None
     # an unconfirmed number (and any CSV from before the track vote): the ring stays, without a number
     pd.DataFrame({"frame": [30], "number": [7], "conf": [0.99]}).to_csv(sp.out("ball_players.csv"), index=False)
     first = overlay_state(g, "s1")["touches"][0]

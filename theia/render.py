@@ -234,18 +234,14 @@ def match_teams(title: str) -> dict:
 
 
 def score_rallies_shown(rallies, points: str = "", matched: dict | None = None) -> list[dict]:
-    """Score before and after each rally. `matched` {rally position: index into the sheet's `points`}: those come
-    from the scoresheet; every other rally counts on from the one before and is marked auto."""
-    matched, score, out = matched or {}, {"A": 0, "B": 0}, []
+    """Each rally's window and the score going into it. `matched` {rally position: index into the sheet's `points`}:
+    only those have a score. A count of detected rallies is wrong as soon as one is missed, so there is none."""
+    matched = matched or {}
+    out = []
     for j, r in enumerate(rallies.itertuples()):
         i = matched.get(j)
-        if i is None:
-            before, winner = dict(score), r.winner if r.winner in ("A", "B") else None
-        else:
-            before, winner = {t: points[:i].count(t) for t in "AB"}, points[i]
-        score = {t: before[t] + (winner == t) for t in "AB"}
-        out.append({"n": int(r.rally), "start_s": float(r.start_s), "end_s": float(r.end_s), "before": before,
-                    "after": score, "winner": winner, "auto": i is None})
+        out.append({"n": int(r.rally), "start_s": float(r.start_s), "end_s": float(r.end_s),
+                    "score": None if i is None else {t: points[:i].count(t) for t in "AB"}})
     return out
 
 
@@ -380,8 +376,8 @@ def _sequence(labels: list[str], limit: int = 60) -> str:
     return text
 
 
-def _score_text(state: dict, score: dict, auto: bool) -> str:
-    return f"{state['teams']['A']} {score['A']} - {score['B']} {state['teams']['B']}" + ("  auto" if auto else "")
+def _score_text(state: dict, score: dict) -> str:
+    return f"{state['teams']['A']} {score['A']} - {score['B']} {state['teams']['B']}"
 
 
 def draw_overlay(img: np.ndarray, state: dict, f: int) -> np.ndarray:
@@ -439,19 +435,11 @@ def draw_overlay(img: np.ndarray, state: dict, f: int) -> np.ndarray:
         frac = min(1.0, max(0.0, (now - r["start_s"]) / max(1.0, r["end_s"] - r["start_s"])))
         cv2.rectangle(img, (px(30), px(78)), (px(268), px(81)), (90, 90, 90), -1)
         cv2.rectangle(img, (px(30), px(78)), (px(30) + int(px(238) * frac), px(81)), (160, 214, 76), -1)
-        won = r["winner"]
-        head = f"Rally {r['n']}   " + _score_text(state, r["after" if over else "before"], r["auto"])
-        if over:
-            head += f"   point {state['teams'][won] if won else '?'}"
+        head = f"Rally {r['n']}" + (f"   {_score_text(state, r['score'])}" if r["score"] else "")
         seq = _sequence([t["label"] for t in state["touches"] if (r["start_s"] - 0.5) * fps <= t["f"] <= f])
         text = head + ("   |   " + seq if seq and not over else "")
     else:
-        done = [r for r in state["rallies"] if r["end_s"] < now]
-        last = done[-1] if done else None
-        first = state["rallies"][0] if state["rallies"] else None
-        if last is None and first is None:
-            return img
-        text = _score_text(state, last["after"] if last else first["before"], (last or first)["auto"])
+        return img
     _pill(img, px(14), img.shape[0] - px(52), _ascii(text), u)
     return img
 

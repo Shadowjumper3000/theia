@@ -12,10 +12,9 @@ async function revOpen(mid, sid) {
   const [rs, ov] = await Promise.all([api(`/matches/${mid}/rallies`), api(`/sets/${sid}/overlay`).catch(() => ({ball: [], touches: [], rallies: [], teams: {}, w: 1920, h: 1080, fps: 30}))]);
   const R = rs.filter(r => r.set == sid && !r.ignore);
   const v = m.videos.find(x => x.id == sid);
-  let before = {A: 0, B: 0}, nAct = 0;
+  let nAct = 0;
   const groups = R.map(r => {
-    const g = {r, before: {...before}, acts: r.touch_list.filter(t => !t.removed)};
-    before = {A: r.score_A, B: r.score_B};
+    const g = {r, score: ov.rallies.find(q => q.n == r.rally)?.score, acts: r.touch_list.filter(t => !t.removed)};  // scoresheet only
     const last = g.acts[g.acts.length - 1];
     g.acts.forEach(t => {  // # = ended the rally with the point, = ended it with the loss
       t.grade = t === last && r.winner ? (t.team == r.winner ? '#' : '=') : '';
@@ -29,7 +28,7 @@ async function revOpen(mid, sid) {
     <div class="rv"><div class="rvvid"><div class="stage"><video id="rvv" controls playsinline src="/api/sets/${sid}/video"></video><canvas id="rvc"></canvas></div>
     <p class="mut rvnote">${ov.touches.some(t => t.box) ? '' : 'Players are not marked: shirt numbers have not been read for this video. '}Click any action to jump to it.</p></div>
     <aside class="rvlist" id="rvl" aria-label="Actions">${groups.length ? groups.map((g, i) => `
-      <button class="rvpill" data-g="${i}" onclick="revSeek(${g.r.start_s - 1.5})">SCORE: ${g.before.A}-${g.before.B}</button>
+      <button class="rvpill" data-g="${i}" onclick="revSeek(${g.r.start_s - 1.5})">${g.score ? `SCORE: ${g.score.A}-${g.score.B}` : `RALLY ${g.r.rally}`}</button>
       ${g.acts.map(t => `<button class="rvrow" data-f="${t.frame}" data-t="${t.time_s}" onclick="revSeek(${t.time_s - 0.6})">
         <span class="a">${esc(ACT[t.action] || t.action)}</span><span class="n">${t.number ?? ''}</span><span class="tm">${esc(T(m, t.team) || '')}</span>
         <span class="g ${t.grade == '#' ? 'pt' : t.grade == '=' ? 'er' : ''}">${t.grade}</span></button>`).join('')}`).join('') : '<p class="mut" style="padding:12px">No rallies analysed yet.</p>'}
@@ -73,7 +72,7 @@ function revDraw() {
   const ox = (W - dw) / 2, oy = (H - dh) / 2, s = dw / ov.w, f0 = t * fps;
   const px = x => ox + x * s, py = y => oy + y * s;
   // the same state as the burned-in overlay (render.py: overlay_state / draw_overlay)
-  const teams = ov.teams, score = (sc, auto) => `${teams.A} ${sc.A}-${sc.B} ${teams.B}${auto ? '  auto' : ''}`;
+  const teams = ov.teams, score = sc => `${teams.A} ${sc.A}-${sc.B} ${teams.B}`;
   const q = ov.rallies.find(r => t >= r.start_s - 0.5 && t <= r.end_s + 1.2), over = q && t > q.end_s;
   const cw = Math.min(190, Math.max(140, dw * 0.3)), cx = ox + 12, cy = oy + 12;
   g.fillStyle = 'rgba(12,15,30,.78)'; g.beginPath(); g.roundRect(cx, cy, cw, 56, 12); g.fill();
@@ -119,10 +118,7 @@ function revDraw() {
   let txt = '';
   if (q) {
     const seq = over ? '' : ov.touches.filter(x => x.f >= (q.start_s - 0.5) * fps && x.f <= now).map(x => x.label).slice(-4).join(' > ');
-    txt = `Rally ${q.n}  ·  ${score(over ? q.after : q.before, q.auto)}` + (over ? `  ·  point ${q.winner ? teams[q.winner] : '?'}` : seq ? '  ·  ' + seq : '');
-  } else if (ov.rallies.length) {
-    const last = ov.rallies.filter(r => r.end_s < t).pop(), r = last || ov.rallies[0];
-    txt = score(last ? r.after : r.before, r.auto);
+    txt = `Rally ${q.n}` + (q.score ? `  ·  ${score(q.score)}` : '') + (seq ? '  ·  ' + seq : '');
   }
   if (txt && dw > 500) {
     g.font = '600 12px Manrope,system-ui,sans-serif';

@@ -82,7 +82,7 @@ theia candidates 2026-09-27_match              # ball pass + touch candidates pe
 theia label 2026-09-27_match set3              # optional: hand-label touches (worth 3 sheet labels each)
 theia actions 2026-09-27_match                 # output/<game>/<set>_ball_{rallies,touches,stats}.csv
 theia actions 2026-09-27_match --holdout       # honest numbers: each set predicted by a model that never saw it
-theia overlay 2026-09-27_match set3            # the rallies with ball, touches, score and sound, from the CSVs
+theia overlay 2026-09-27_match set3            # the rallies with ball, touches and sound; a score only where a scoresheet confirms it
 theia clips 2026-09-27_match                   # clips and `theia reel` carry the same overlay; --no-overlay for plain cuts
 ```
 
