@@ -4,7 +4,7 @@ import pandas as pd
 
 from theia.actions import read_touches_csv
 from theia.paths import Game
-from theia.render import _score_text, _sequence, draw_overlay, one_serve, overlay_state, ring_sure, score_rallies_shown, touch_label, touch_team
+from theia.render import _sequence, draw_overlay, one_serve, overlay_state, ring_sure, score_rallies_shown, touch_label, touch_team
 from theia.who import in_reach, nearest_person, sole_reach
 
 
@@ -21,13 +21,11 @@ def test_unsure_team_is_neutral():
     assert touch_team("A", 0.1) is None  # the grammar contradicts the team model
 
 
-def test_score_is_auto_without_a_sheet_and_an_unknown_winner_moves_nothing():
+def test_a_score_only_where_the_sheet_confirms_it():
     R = pd.DataFrame({"rally": [1, 2, 3], "start_s": [0, 10, 20], "end_s": [5, 15, 25], "winner": ["A", None, "B"]})
-    s = score_rallies_shown(R)
-    assert [r["auto"] for r in s] == [True] * 3
-    assert s[1]["winner"] is None and s[1]["after"] == s[1]["before"] == {"A": 1, "B": 0}
+    assert [r["score"] for r in score_rallies_shown(R)] == [None] * 3  # counted winners give no score
     s = score_rallies_shown(R, "BBBBA", {2: 4})  # rally 3 is the sheet's fifth point
-    assert not s[2]["auto"] and s[2]["before"] == {"A": 0, "B": 4} and s[2]["after"] == {"A": 1, "B": 4}
+    assert [r["score"] for r in s] == [None, None, {"A": 0, "B": 4}]
 
 
 def test_ring_only_when_exactly_one_person_can_reach_the_ball():
@@ -46,12 +44,6 @@ def test_ring_only_on_large_players_at_the_ball():
     assert not ring_sure(big, (560, 500), 1080) and in_reach(big, (560, 500))
     assert not ring_sure(small, (530, 540), 1080)
     assert nearest_person(np.array([small, big]), (600, 640)) == 1
-
-
-def test_auto_score_says_so():
-    state = {"teams": {"A": "Us", "B": "Them"}}
-    assert _score_text(state, {"A": 1, "B": 0}, True) == "Us 1 - 0 Them  auto"
-    assert "auto" not in _score_text(state, {"A": 1, "B": 0}, False)
 
 
 def test_caption_drops_whole_actions():
@@ -93,7 +85,7 @@ def test_state_and_frame_from_saved_csvs(tmp_path, monkeypatch):
     serve, second = s["touches"]
     assert serve == {"f": 30, "label": "serve", "team": "A", "box": [580, 300, 640, 480], "number": 7}
     assert second == {"f": 60, "label": "touch", "team": None, "box": None, "number": None}  # nobody at the ball
-    assert s["rallies"][0]["auto"] and s["rallies"][0]["winner"] is None
+    assert s["rallies"][0]["score"] is None
     # an unconfirmed number (and any CSV from before the track vote): the ring stays, without a number
     pd.DataFrame({"frame": [30], "number": [7], "conf": [0.99]}).to_csv(sp.out("ball_players.csv"), index=False)
     first = overlay_state(g, "s1")["touches"][0]
@@ -108,3 +100,37 @@ def test_state_and_frame_from_saved_csvs(tmp_path, monkeypatch):
     assert yellow(draw_overlay(blank.copy(), state, 11)) == 0  # no detection: no dot
     assert not draw_overlay(blank.copy(), state, 12)[90:110, 780:820].any()  # and no trail across the gap
     assert draw_overlay(blank.copy(), s, 30).any()
+
+
+def test_no_point_is_claimed_after_the_last_detected_touch(monkeypatch):
+    said = []
+    monkeypatch.setattr(cv2, "putText", lambda img, text, *a: said.append(text))
+    state = {"w": 1280, "h": 720, "fps": 30, "teams": {"A": "Us", "B": "Them"}, "ball": [], "touches": [],
+             "rallies": [{"n": 1, "start_s": 1.0, "end_s": 4.0, "score": {"A": 2, "B": 1}},
+                         {"n": 2, "start_s": 4.5, "end_s": 6.0, "score": None}]}
+
+    def shown(second):
+        said.clear()
+        draw_overlay(np.zeros((720, 1280, 3), np.uint8), dict(state), int(second * 30))
+        return said[1:]
+
+    assert shown(2) == ["RALLY LIVE", "Rally 1   Us 2 - 1 Them"]
+    assert shown(5) == ["RALLY LIVE", "Rally 2"]  # the next rally takes over, and has no confirmed score
+    assert shown(6.5) == ["Rally 2"] and shown(9) == []  # no "POINT", no "BETWEEN RALLIES"
+
+
+def test_the_sheet_score_needs_a_run_of_what_the_video_says(tmp_path, monkeypatch):
+    from theia import fixes
+    from theia.sheet import confident
+
+    al = [("match", 0, 0), ("match", 1, 1), ("mismatch", 2, 2), ("match", 3, 3), ("match", 4, 4), ("match", 5, 5),
+          ("match", 6, 6), ("match", 8, 7)]  # the last one skips a point: no part of the run
+    assert confident(al) == {0, 1, 3, 4, 5, 6} and confident(al, 4) == {3, 4, 5, 6}
+    monkeypatch.setenv("THEIA_HOME", str(tmp_path))
+    R = pd.DataFrame({"rally": [1, 2], "start_s": [1.0, 20.0], "end_s": [4.0, 22.0], "serving_team": ["A", "A"],
+                      "winner": ["A", "A"], "sequence": ["", ""]})
+    fixes.save("s", 1.0, {"winner": "B", "source": "sheet"})
+    fixes.save("s", 20.0, {"winner": "B"})
+    fixes.set_adds("s", [{"start_s": 10.0, "end_s": 12.0, "serving_team": "A", "winner": "A"}])
+    assert list(fixes.apply("s", R).winner) == ["B", "A", "B"]
+    assert list(fixes.apply("s", R, sheet=False).winner) == ["A", "B"]

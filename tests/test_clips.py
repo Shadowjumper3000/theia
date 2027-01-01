@@ -23,10 +23,10 @@ def test_loud_fast_kill_ranks_first():
     s = rank_rallies(_score(_rallies(2), [60, 660], ["attack"] * 2, ["A"] * 2, [0.2, 0.9],
                             pd.Series([0.01, 0.05], index=[70, 670]), loud))
     assert list(s.rally) == [2, 1]
-    assert abs(s.peak_s[0] - 22.0) < 1e-6 and list(s.kind) == ["kill", "kill"]
+    assert abs(s.peak_s[0] - 22.0) < 1e-6 and list(s.kind) == ["point", "point"]
 
 
-def test_kills_are_named_blocks_and_serves_are_only_points():
+def test_attacks_blocks_and_serves_are_only_points():
     frames = [60, 90,            # 1: kill, the dig behind it fails
               660,               # 2: block
               1206, 1230,        # 3: ace, the reception fails
@@ -37,7 +37,7 @@ def test_kills_are_named_blocks_and_serves_are_only_points():
     labels = ["attack", "dig", "block", "serve", "reception", "attack", "set", "attack", "serve", "dig", "attack"]
     teams = ["A", "B", "A", "A", "B", "A", "B", "B", "A", "A", "A"]
     s = _score(_rallies(6, winner=["A"] * 5 + ["B"]), frames, labels, teams)
-    assert dict(zip(s.rally, s.kind)) == {1: "kill", 2: "point", 3: "point"}
+    assert dict(zip(s.rally, s.kind)) == {1: "point", 2: "point", 3: "point"}
     assert dict(zip(s.rally, s.touch)) == {1: "attack", 2: "block", 3: "serve"}
     assert abs(s.prev_s[0] - s.peak_s[0]) < 1e-6  # no touch before the attack in rally 1
 
@@ -62,7 +62,8 @@ def test_clip_runs_from_the_build_up_to_the_landing():
     assert clip_window(30.0, 31.5, 29.0) == (27.6, 32.5)  # at least 2.4 s before, 1 s after the rally
     assert clip_window(30.0, 30.0, 26.0) == (26.0, 32.0)  # from the previous touch; the ball still needs to land
     a, b = clip_window(30.0, 34.0, 24.0)
-    assert a == 27.6 and b == 34.6  # too long: the build-up is trimmed first, then the tail
+    assert a == 27.6 and b == 35.0  # too long: only the build-up is trimmed, the end is never cut
+    assert clip_window(30.0, 30.7, 30.0, serve=True) == (27.6, 37.0)  # a late reception after a serve
     assert clip_window(1.0, 1.0, 1.0)[0] == 0.0
 
 

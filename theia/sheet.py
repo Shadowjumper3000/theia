@@ -109,11 +109,19 @@ def align_timed(points: str, first: str, rallies: list[dict]) -> list[tuple[str,
     return out + [("missing", k, None) for k in range(i, n)] + [("extra", None, k) for k in range(j, m)]
 
 
-def confident(al: list[tuple]) -> set[int]:
-    """Indices into the alignment of exact matches that sit next to another exact match (consecutive points and
-    rallies). One lone match in a badly detected stretch can be chance; a run of two or more is not."""
-    ok = lambda k, di: 0 <= k + di < len(al) and al[k + di][0] == "match" and al[k + di][1] == al[k][1] + di and al[k + di][2] == al[k][2] + di
-    return {k for k, a in enumerate(al) if a[0] == "match" and (ok(k, -1) or ok(k, 1))}
+def confident(al: list[tuple], run: int = 2) -> set[int]:
+    """Indices into the alignment of exact matches inside at least `run` exact matches in a row (consecutive points and
+    rallies). One lone match in a badly detected stretch can be chance; a run is less likely to be."""
+    out, stretch = set(), []
+    for k, (status, i, j) in enumerate([*al, ("", None, None)]):
+        follows = status == "match" and stretch and al[stretch[-1]][1:] == (i - 1, j - 1)
+        if not follows:
+            if len(stretch) >= run:
+                out.update(stretch)
+            stretch = []
+        if status == "match":
+            stretch.append(k)
+    return out
 
 
 def compare(mid: str, rallies: list[dict]) -> dict:

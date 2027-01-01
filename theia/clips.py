@@ -1,4 +1,4 @@
-"""Hype clips: find the chosen team's points (kills, blocks, aces) in what `theia actions` detected, rank them by
+"""Hype clips: find the chosen team's points in what `theia actions` detected, rank them by
 how loud, fast and violent they are, and cut the best ones from the source video.
 
 Per point (see rally_signals), four signals, each turned into a percentile
@@ -49,9 +49,9 @@ def _other(team: str) -> str:
     return "B" if team == "A" else "A"
 
 
-# "ace" and "block" are not claimed: missed touches make a long rally look like an ace, and an attack hit out after a
-# seen block looks like a block point. Team and winner hold, so the moment stays, as a "point".
-_KIND = {"attack": "kill", "block": "point", "serve": "point"}
+# No "kill", "ace" or "block" is claimed: missed touches mean the last seen attack, serve or block is often not what
+# ended the point. Team and winner hold, so the moment stays, as a "point".
+_POINT_TOUCHES = ("attack", "block", "serve")
 _COLUMNS = ["rally", "start_s", "end_s", "touches", "volume", "speed", "spike", "length", "spike_s", "peak_s", "prev_s", "kind", "touch"]
 
 
@@ -64,7 +64,7 @@ def point_touch(t: pd.DataFrame, team: str, start_s: float, fps: float):
         return None
     x = next(own.tail(1).itertuples())
     after = t[t.frame > x.frame]
-    if x.decoded not in _KIND or (after.decoded != "block").sum() > 1:
+    if x.decoded not in _POINT_TOUCHES or (after.decoded != "block").sum() > 1:
         return None
     # a serve point: the team did nothing but serve and the failed reception was seen. A lone serve is no evidence:
     # it is often a long rally whose later touches the detector missed
@@ -72,7 +72,7 @@ def point_touch(t: pd.DataFrame, team: str, start_s: float, fps: float):
         return x if (own.decoded == "serve").all() and (after.decoded != "block").any() else None
     if x.frame / fps - start_s < 0.5:  # a serve the model took for something else
         return None
-    # a kill only if both views see an attack: where they differ it is often a set, a dig or the opponent's hit
+    # an attack only if both views see one: where they differ it is often a set, a dig or the opponent's hit
     if x.decoded == "attack" and any(getattr(x, c, "attack") != "attack" for c in ("img_action", "traj_action")):
         return None
     # and the team model must say the near team too: where it says the far team the grammar alone made it ours
@@ -112,7 +112,7 @@ def rally_signals(rallies: pd.DataFrame, touches: pd.DataFrame, cands: pd.DataFr
                      - max(np.median(loud_db[w(t_s - 4, t_s + 4)]), np.median(loud_db[w(t_s - 0.5, t_s + 0.5)])),  # a sustained sound is no impact
                      "speed": post.max() if len(post) else 0.0, "spike": 0.0 if pd.isna(x.dv) else x.dv,
                      "length": r.touches, "spike_s": t_s, "peak_s": t_s,
-                     "prev_s": before.iloc[-1] / fps if len(before) else t_s, "kind": _KIND[x.decoded], "touch": x.decoded})
+                     "prev_s": before.iloc[-1] / fps if len(before) else t_s, "kind": "point", "touch": x.decoded})
     return pd.DataFrame(rows, columns=_COLUMNS)
 
 
@@ -144,18 +144,26 @@ def score_parts(parts: list[dict], team: str = "A", audio_sr: int = 16000) -> pd
     return rank_rallies(pd.concat(sig, ignore_index=True) if sig else pd.DataFrame(columns=[*_COLUMNS, "set", "match_rally"]))
 
 
-def clip_window(peak_s: float, end_s: float, prev_s: float, max_s: float = 7.0) -> tuple[float, float]:
-    """(start, end) of a point's clip: from the previous touch (at least 2.4 s before the hit) to 1 s after the rally
-    ends. A rally often ends on the hit itself (the landing is no touch), so at least 2 s follow the hit. Over
-    `max_s`, the build-up is trimmed first, down to 2.4 s, then the tail."""
+# the last detected touch is often not the last touch: after a serve, play was seen to go on for up to about 7 s
+SERVE_AFTER_S = 7.0
+
+
+def outcome_s(peak_s: float, end_s: float, serve: bool) -> float:
+    """Until when footage shows how a point ends: 1 s past the last detected touch and at least 2 s past the hit
+    (the landing is no touch), SERVE_AFTER_S past a serve."""
+    return max(end_s + 1.0, peak_s + (SERVE_AFTER_S if serve else 2.0))
+
+
+def clip_window(peak_s: float, end_s: float, prev_s: float, serve: bool = False, max_s: float = 7.0) -> tuple[float, float]:
+    """(start, end) of a point's clip: from the previous touch (at least 2.4 s before the hit) until the outcome is
+    seen (outcome_s). Over `max_s` only the build-up is trimmed, down to 2.4 s: the end is never cut."""
     lead = peak_s - 2.4
-    b = max(end_s + 1.0, peak_s + 2.0)
-    a = max(0.0, min(prev_s, lead), min(b - max_s, lead))
-    return a, min(b, a + max_s)
+    b = outcome_s(peak_s, end_s, serve)
+    return max(0.0, min(prev_s, lead), min(b - max_s, lead)), b
 
 
 def no_block_chips(state: dict | None, touches: pd.DataFrame) -> dict | None:
-    """`state` with the model's "block" chips shown as plain touches (see _KIND); the CSVs stay as they are.
+    """`state` with the model's "block" chips shown as plain touches (see _POINT_TOUCHES); the CSVs stay as they are.
     shortcut: a hand-labelled block the model saw too is also shown as "touch"."""
     if state is None:
         return None
@@ -187,7 +195,7 @@ def make_clips(parts: list[dict], out_dir: Path, title: str, top: int = 10, max_
     video = {p["set"]: p["video"] for p in parts}
     state = {p["set"]: no_block_chips(p.get("overlay"), p["touches"]) for p in parts}
     out_dir.mkdir(parents=True, exist_ok=True)
-    wins = [clip_window(r.peak_s, r.end_s, r.prev_s, max_s) for r in scored.itertuples()]
+    wins = [clip_window(r.peak_s, r.end_s, r.prev_s, r.touch == "serve", max_s) for r in scored.itertuples()]
     scored["clip_start_s"], scored["clip_end_s"] = zip(*wins) if wins else ([], [])
     scored["file"] = [f"clip_{i:02d}_rally{r.match_rally}.mp4" for i, r in enumerate(scored.itertuples(), 1)]
     scored["title"] = [f"{title} - rally {r.match_rally}" for r in scored.itertuples()]
@@ -280,14 +288,12 @@ MIN_BEAT_S = 0.65  # songs faster than ~92 BPM are cut in half-time: slow, one b
 
 
 MAX_AFTER_BEATS = 8  # a segment never runs longer than this past its hit
-# the last detected touch is often not the last touch: after a serve, play was seen to go on for up to about 7 s
-SERVE_AFTER_S = 7.0
 
 
 def beats_after(peak_s: float, end_s: float, serve: bool, beat_s: float) -> int:
-    """Whole beats a segment needs after its hit to show how the point ends: 1 s past the last detected touch and at
-    least 2 s past the hit (SERVE_AFTER_S past a serve), capped at MAX_AFTER_BEATS."""
-    end = max(end_s + 1.0, peak_s + (SERVE_AFTER_S if serve else 2.0))
+    """Whole beats a segment needs after its hit to show how the point ends (see outcome_s), capped at
+    MAX_AFTER_BEATS."""
+    end = outcome_s(peak_s, end_s, serve)
     return min(MAX_AFTER_BEATS, int(np.ceil((end - peak_s) / beat_s - 1e-6)))
 
 

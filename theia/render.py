@@ -193,6 +193,8 @@ SURE_P = 0.8  # an action is named from here on: right 72% of the time on held-o
 NEUTRAL = (0.35, 0.65)  # p_a in this band: no team
 RING_S, LABEL_S, POINT_S = 0.5, 1.2, 1.2  # the box is from the touch frame alone, so the ring goes before the player leaves
 TRAIL = 16  # frames
+# exact (server, winner) matches in a row before the sheet's score is shown; 2 put it a point off (issue 43)
+SCORE_RUN = 4
 ACTION_NAME = {"reception": "pass", "attack": "spike", "free-ball": "free ball"}
 NEUTRAL_BGR = (220, 220, 220)
 
@@ -234,18 +236,14 @@ def match_teams(title: str) -> dict:
 
 
 def score_rallies_shown(rallies, points: str = "", matched: dict | None = None) -> list[dict]:
-    """Score before and after each rally. `matched` {rally position: index into the sheet's `points`}: those come
-    from the scoresheet; every other rally counts on from the one before and is marked auto."""
-    matched, score, out = matched or {}, {"A": 0, "B": 0}, []
+    """Each rally's window and the score going into it. `matched` {rally position: index into the sheet's `points`}:
+    only those have a score. A count of detected rallies is wrong as soon as one is missed, so there is none."""
+    matched = matched or {}
+    out = []
     for j, r in enumerate(rallies.itertuples()):
         i = matched.get(j)
-        if i is None:
-            before, winner = dict(score), r.winner if r.winner in ("A", "B") else None
-        else:
-            before, winner = {t: points[:i].count(t) for t in "AB"}, points[i]
-        score = {t: before[t] + (winner == t) for t in "AB"}
-        out.append({"n": int(r.rally), "start_s": float(r.start_s), "end_s": float(r.end_s), "before": before,
-                    "after": score, "winner": winner, "auto": i is None})
+        out.append({"n": int(r.rally), "start_s": float(r.start_s), "end_s": float(r.end_s),
+                    "score": None if i is None else {t: points[:i].count(t) for t in "AB"}})
     return out
 
 
@@ -296,15 +294,19 @@ def overlay_state(game, sid: str, tags: bool = False) -> dict:
     if not rp.exists():
         return state
     R = fixes.apply(sid, pd.read_csv(rp))
-    R = R[~R.ignore].reset_index(drop=True)
+    R = R[~R.ignore & ~R.added].reset_index(drop=True)  # a rally the sheet adds has only a guessed time
 
     points, matched = "", {}
     data = (get_sheet(mid) or {}).get("data")
     k = sets.index(sid) if sid in sets else None
     if data and k is not None and k < len(data["sets"]) and data["sets"][k]["points"]:
         points = data["sets"][k]["points"]
-        al = align_timed(points, data["sets"][k].get("first", "A"), R.to_dict("records"))
-        matched = {al[q][2]: al[q][1] for q in confident(al)}
+        # matched on what the video says alone: the sheet's own fixes would agree with themselves, shifted or not
+        seen = fixes.apply(sid, pd.read_csv(rp), sheet=False)
+        seen = seen[~seen.ignore].to_dict("records")
+        al = align_timed(points, data["sets"][k].get("first", "A"), seen)
+        at = {seen[al[q][2]]["start_s"]: al[q][1] for q in confident(al, SCORE_RUN)}
+        matched = {j: at[t] for j, t in enumerate(R.start_s) if t in at}
     state["rallies"] = score_rallies_shown(R, points, matched)
 
     if bp.exists():
@@ -380,8 +382,8 @@ def _sequence(labels: list[str], limit: int = 60) -> str:
     return text
 
 
-def _score_text(state: dict, score: dict, auto: bool) -> str:
-    return f"{state['teams']['A']} {score['A']} - {score['B']} {state['teams']['B']}" + ("  auto" if auto else "")
+def _score_text(state: dict, score: dict) -> str:
+    return f"{state['teams']['A']} {score['A']} - {score['B']} {state['teams']['B']}"
 
 
 def draw_overlay(img: np.ndarray, state: dict, f: int) -> np.ndarray:
@@ -427,32 +429,20 @@ def draw_overlay(img: np.ndarray, state: dict, f: int) -> np.ndarray:
         _chip(img, _ascii(text), cx, top, col, u)
 
     now = f / fps
-    r = next((r for r in state["rallies"] if r["start_s"] - 0.5 <= now <= r["end_s"] + POINT_S), None)
-    over = r is not None and now > r["end_s"]
-    _round(img, px(14), px(14), px(270), px(74), (30, 21, 12), 0.78)
+    # The last detected touch is often not the last one, so no end of a point is claimed: the status shows only while
+    # touches are detected, and nothing is said about the time after.
+    r = next((r for r in reversed(state["rallies"]) if r["start_s"] - 0.5 <= now <= r["end_s"] + POINT_S), None)
+    live = r is not None and now <= r["end_s"]
+    _round(img, px(14), px(14), px(270), px(74 if live else 34), (30, 21, 12), 0.78)
     cv2.putText(img, "THEIA ANALYSIS", (px(30), px(36)), cv2.FONT_HERSHEY_SIMPLEX, 0.42 * u, (210, 210, 210), 1, cv2.LINE_AA)
-    dot = (163, 134, 124) if r is None or over else (160, 214, 76)
-    cv2.circle(img, (px(34), px(58)), px(6), dot, -1, cv2.LINE_AA)
-    cv2.putText(img, "BETWEEN RALLIES" if r is None else "POINT" if over else "RALLY LIVE", (px(50), px(66)),
-                cv2.FONT_HERSHEY_DUPLEX, 0.7 * u, (255, 255, 255), 1, cv2.LINE_AA)
-    if r is not None:
-        frac = min(1.0, max(0.0, (now - r["start_s"]) / max(1.0, r["end_s"] - r["start_s"])))
-        cv2.rectangle(img, (px(30), px(78)), (px(268), px(81)), (90, 90, 90), -1)
-        cv2.rectangle(img, (px(30), px(78)), (px(30) + int(px(238) * frac), px(81)), (160, 214, 76), -1)
-        won = r["winner"]
-        head = f"Rally {r['n']}   " + _score_text(state, r["after" if over else "before"], r["auto"])
-        if over:
-            head += f"   point {state['teams'][won] if won else '?'}"
-        seq = _sequence([t["label"] for t in state["touches"] if (r["start_s"] - 0.5) * fps <= t["f"] <= f])
-        text = head + ("   |   " + seq if seq and not over else "")
-    else:
-        done = [r for r in state["rallies"] if r["end_s"] < now]
-        last = done[-1] if done else None
-        first = state["rallies"][0] if state["rallies"] else None
-        if last is None and first is None:
-            return img
-        text = _score_text(state, last["after"] if last else first["before"], (last or first)["auto"])
-    _pill(img, px(14), img.shape[0] - px(52), _ascii(text), u)
+    if live:
+        cv2.circle(img, (px(34), px(58)), px(6), (160, 214, 76), -1, cv2.LINE_AA)
+        cv2.putText(img, "RALLY LIVE", (px(50), px(66)), cv2.FONT_HERSHEY_DUPLEX, 0.7 * u, (255, 255, 255), 1, cv2.LINE_AA)
+    if r is None:
+        return img
+    head = f"Rally {r['n']}" + (f"   {_score_text(state, r['score'])}" if r["score"] else "")
+    seq = _sequence([t["label"] for t in state["touches"] if (r["start_s"] - 0.5) * fps <= t["f"] <= f])
+    _pill(img, px(14), img.shape[0] - px(52), _ascii(head + ("   |   " + seq if seq else "")), u)
     return img
 
 
