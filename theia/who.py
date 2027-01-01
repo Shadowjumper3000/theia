@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
@@ -137,10 +138,24 @@ def in_play(boxes: np.ndarray, court: Court | None) -> np.ndarray:
     return (x >= -COURT_END) & (x <= LENGTH + COURT_END) & (y >= -COURT_SIDE) & (y <= WIDTH + COURT_SIDE)
 
 
-def court_of(game, sid: str) -> Court | None:
-    """The calibration of this set's camera position, if somebody made one."""
-    name = game.set_config(sid).get("court")
-    return Court.load(game.calib(name)) if name and game.calib(name).exists() else None
+def court_name(spec, second: float = 0.0) -> str | None:
+    """A set's `court` is a calibration name or, where the camera was moved during the set, a list of
+    [from_second, name] in order."""
+    if isinstance(spec, list):
+        return next((name for start, name in reversed(spec) if second >= start), spec[0][1])
+    return spec
+
+
+def courts_of(game, sid: str, fps: float) -> Callable[[int], Court] | None:
+    """frame -> the court calibration in force then; None without a calibration."""
+    spec = game.set_config(sid).get("court")
+    parts = spec if isinstance(spec, list) else [[0, spec]]
+    if not all(name and game.calib(name).exists() for _, name in parts):
+        if isinstance(spec, list):  # a typo here would silently use a neighbouring position
+            raise SystemExit(f"[{sid}] a calibration named in `court` is missing: {spec}")
+        return None
+    courts = {name: Court.load(game.calib(name)) for _, name in parts}
+    return lambda frame: courts[court_name(parts, frame / fps)]
 
 
 def decide(reads: list[tuple[int, float]], roster=()) -> dict:
@@ -179,10 +194,11 @@ def _read(reader, crop: np.ndarray) -> list[tuple[int, float]]:
 
 
 def read_touches(video: str, touches: pd.DataFrame, rallies: pd.DataFrame, fps: float, roster=(), team: str = "A",
-                 limit: int | None = None, log=print, court: Court | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+                 limit: int | None = None, log=print, court: Court | Callable[[int], Court] | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """(one row per near-team touch, every person box at each touch, every read of a toucher's track)."""
     from ultralytics import YOLO
 
+    court_at = court if callable(court) else lambda frame: court
     det = YOLO(str(models_root() / "yolo11s.pt"))
     reader = JerseyReader()
     cap = cv2.VideoCapture(video)
@@ -209,7 +225,7 @@ def read_touches(video: str, touches: pd.DataFrame, rallies: pd.DataFrame, fps: 
             boxes = res.xyxy.cpu().numpy().reshape(-1, 4)
             ids = tracker.update(boxes)
             seen[f] = (boxes, ids, res.conf.cpu().numpy())
-            there = in_play(boxes, court)  # spectators are still tracked and still cover players, but not read
+            there = in_play(boxes, court_at(f))  # spectators are still tracked and still cover players, but not read
             for i, k in enumerate(ids):
                 if there[i] and boxes[i, 3] - boxes[i, 1] >= MIN_READ_H * frame.shape[0] and covered(boxes, i) <= MAX_COVERED:
                     crops.setdefault(k, []).append((f, torso(frame, boxes[i]).copy()))
@@ -335,7 +351,9 @@ def tracks(rows: pd.DataFrame) -> list[pd.DataFrame]:
 
 def on_court(t: pd.DataFrame, height: int, court: Court | None = None) -> bool:
     """A near-side player: large enough, not sitting still and, with a calibration, mostly on the court. Without
-    one somebody large who walks along the sideline still passes."""
+    one somebody large who walks along the sideline still passes. `court` may be a function of the frame."""
+    if callable(court):
+        court = court(int(t.frame.iloc[0]))
     h = (t.y2 - t.y1).median()
     # a median of three detections: one jumping box is not movement
     path = [((t.x1 + t.x2) / 2).rolling(3, 1).median(), t.y2.rolling(3, 1).median()]

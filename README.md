@@ -89,7 +89,8 @@ theia clips 2026-09-27_match                   # clips and `theia reel` carry th
 - The model learned which team touched from one camera position. With a court calibration for the set's video, the
   side of the net decides instead: how large the ball looks says how far away it is, and a person behind a baseline
   names the server. This reads the video once around each touch (and runs the person detector a few times per rally);
-  without a calibration nothing changes.
+  without a calibration nothing changes. If the camera was moved during a set, write the set's `court` in `game.json`
+  as a list of `[from_second, calibration]`, for example `[[0, "court1"], [600, "court2"]]`.
 - Rendered videos tag near-side players with the shirt number voted over their track ("wears this number", not
   "touched the ball"); stats never use the tags. The first render reads the video (slow), later ones use
   `work/<game>/<set>/tag_reads_*.csv`.

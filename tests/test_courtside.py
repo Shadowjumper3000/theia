@@ -1,10 +1,11 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from theia.actions import TOUCHES, decode_rally, decode_touches
 from theia.ball3d import Camera
 from theia.court import Court
-from theia.courtside import BALL_M, CROP, MAX_W, SERVE_P, CourtSides, ball_diameter, feet_hidden
+from theia.courtside import BALL_M, CROP, MAX_W, SERVE_P, CourtSides, MovedSides, ball_diameter, feet_hidden
 
 FOCAL = 1200.0
 CORNERS = [[0, 0], [0, 9], [18, 0], [18, 9]]
@@ -140,3 +141,31 @@ def test_court_cue_replaces_the_team_only_as_far_as_it_is_sure():
     far = decode_touches(pred, probs, 30.0, court=_Court(0.0, 0.95))
     assert plain.decoded_team.iloc[0] == "A" and far.decoded_team.iloc[0] == "B"
     assert np.allclose(far.p_a, 0.05 * 0.99)
+
+
+def test_a_camera_moved_during_a_set_takes_the_calibration_in_force(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from theia.who import court_name, courts_of
+
+    spec = [[0, "before"], [600, "after"]]
+    assert court_name(spec) == court_name(spec, 599.9) == "before"
+    assert court_name(spec, 600) == "after"
+    assert court_name("only", 9999) == "only"
+    for name, corners in (("before", 0), ("after", 100)):
+        Court.from_points([[corners, 0], [900, 0], [0, 500], [900, 500]], CORNERS, k1=0.0).save(tmp_path / f"{name}.json")
+    game = SimpleNamespace(set_config=lambda sid: {"court": spec}, calib=lambda name: tmp_path / f"{name}.json")
+    courts = courts_of(game, "set1", 30.0)
+    assert courts(30 * 600 - 1).image_points[0][0] == 0
+    assert courts(30 * 600).image_points[0][0] == 100
+    (tmp_path / "after.json").rename(tmp_path / "gone.json")
+    with pytest.raises(SystemExit):  # never a neighbouring position by accident
+        courts_of(game, "set1", 30.0)
+
+
+def test_each_frame_goes_to_the_sides_of_its_position():
+    part = lambda tag: type("S", (), {"touch": lambda s, f: (tag, 1.0), "serve": lambda s, f, a=-1: tag,
+                                      "close": lambda s: None})()
+    moved = MovedSides([(0, part(0.0)), (100, part(1.0))])
+    assert [moved.touch(99)[0], moved.touch(100)[0], moved.serve(99), moved.serve(100)] == [0.0, 1.0, 0.0, 1.0]
+    moved.close()

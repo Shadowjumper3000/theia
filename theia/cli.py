@@ -85,7 +85,9 @@ def _set_context(args, set_id: str, need_court: bool = True):
                              f" then `theia set add {game.id} {set_id} --court <court> ...`")
         court = None
     else:
-        court = Court.load(game.calib(cfg["court"]))
+        from .who import court_name
+
+        court = Court.load(game.calib(court_name(cfg["court"])))  # these stages take one position per set
     return game, sp, cfg, court, _settings(game, args.settings)
 
 
@@ -478,7 +480,7 @@ def cmd_who(args):
 
     from . import fixes
     from .players import roster_of
-    from .who import court_of, read_touches
+    from .who import courts_of, read_touches
 
     game = Game.open(args.game)
     for sid in args.sets or game.sets():
@@ -490,7 +492,7 @@ def cmd_who(args):
             continue
         meta = game.set(sid).work
         fps = json.loads((meta / "meta.json").read_text())["fps"]
-        court = court_of(game, sid)
+        court = courts_of(game, sid, fps)
         if court is None:
             print(f"[{sid}] no court calibration: spectators are read too")
         d, boxes, reads = read_touches(str(game.video_for(sid)), pd.read_csv(src), fixes.apply(sid, pd.read_csv(rp)), fps,
