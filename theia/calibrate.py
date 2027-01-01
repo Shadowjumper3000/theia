@@ -56,7 +56,9 @@ def script():
 @router.get("/api/calib/{sid}")
 def info(sid: str):
     g, video = _set(sid)
-    name = g.set_config(sid).get("court")
+    from .who import court_name
+
+    name = court_name(g.set_config(sid).get("court"))
     saved = None
     if name and g.calib(name).exists():
         court = Court.load(g.calib(name))

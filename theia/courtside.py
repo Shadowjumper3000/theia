@@ -17,7 +17,7 @@ import pandas as pd
 from .ball3d import camera_from_court
 from .court import LENGTH, NET_X, WIDTH, Court, _undistort
 from .paths import models_root
-from .who import BOX, DET_CONF, IMGSZ, court_of, in_play, in_reach
+from .who import BOX, DET_CONF, IMGSZ, courts_of, in_play, in_reach
 
 BALL_M = 0.21  # diameter of a volleyball
 SIZE_AT = (-6, -4, -2, 0, 2, 4, 6)  # frames around a touch at which the ball is measured (the median counts)
@@ -182,13 +182,38 @@ class CourtSides:
             self.cap.release()
 
 
-def for_set(game, sid: str, fps: float) -> CourtSides | None:
+class MovedSides:
+    """CourtSides of a set filmed from more than one position: each frame goes to the calibration in force then."""
+
+    def __init__(self, parts: list[tuple[int, CourtSides]]):
+        self.parts = parts  # (first frame, sides), in order
+
+    def _at(self, frame: int) -> CourtSides:
+        return next((c for first, c in reversed(self.parts) if frame >= first), self.parts[0][1])
+
+    def touch(self, frame: int) -> tuple[float, float]:
+        return self._at(frame).touch(frame)
+
+    def serve(self, first_frame: int, after_frame: int = -1) -> float | None:
+        return self._at(first_frame).serve(first_frame, after_frame)
+
+    def close(self) -> None:
+        for _, c in self.parts:
+            c.close()
+
+
+def for_set(game, sid: str, fps: float) -> CourtSides | MovedSides | None:
     """The court cue of one set; None without a calibration or without its video (nothing changes then)."""
-    court, video = court_of(game, sid), game.video_for(sid)
-    if court is None:
+    courts, video = courts_of(game, sid, fps), game.video_for(sid)
+    if courts is None:
         return None
     if not Path(video).exists():
         print(f"[{sid}] calibrated, but its video is missing: team from the model alone")
         return None
     work = game.set(sid).work
-    return CourtSides(video, court, pd.read_csv(work / "balls_vballnet.csv"), fps, work)
+    balls = pd.read_csv(work / "balls_vballnet.csv")
+    spec = game.set_config(sid)["court"]
+    starts = [int(s * fps) for s, _ in spec] if isinstance(spec, list) else [0]
+    # the two cache files are keyed by frame and hold nothing that depends on the calibration, so all parts share them
+    parts = [(f, CourtSides(video, courts(f), balls, fps, work)) for f in starts]
+    return parts[0][1] if len(parts) == 1 else MovedSides(parts)
